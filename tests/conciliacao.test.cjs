@@ -10,18 +10,18 @@ function loadEngine(){
   const shared = fs.readFileSync(path.join(root, 'js/shared.js'), 'utf8');
   vm.runInContext(shared.slice(shared.indexOf('function fmtBRL')), context);
   const source = fs.readFileSync(path.join(root, 'ferramentas/conciliacao/conciliacao.js'), 'utf8');
-  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, buildCardGroups, buildStoreRuns, reconcile }; };', context);
+  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, buildCardGroups, buildCardChannelGroups, buildStoreRuns, reconcile }; };', context);
   return context.window.__tool_init_conciliacao();
 }
 module.exports = { loadEngine };
 
 const engine = loadEngine();
-const sale = (valor, hora, registro = '9005') => ({ valor, hora, data: '2026-09-09', registro, documento: registro, loja: '7', modalidade: 'Cartao' });
+const sale = (valor, hora, registro = '9009') => ({ valor, hora, data: '2026-09-09', registro, documento: registro, loja: '7', modalidade: 'Cartao' });
 const bank = (valor, hora) => ({ valor, hora, data: '2026-09-09', modalidade: 'Credito', bandeira: 'Mastercard', parcelas: 2, origem: 'Cielo' });
 const launchFixture = [
   'Periodo: 09/09/2026 a 09/09/2026 ** Loja: 7-LOJA 7 MEG 4', '09/09/2026',
-  '1 - MASTERCARD 9005 2 92,48 1,99 90,64 900000001',
-  '1 - MASTERCARD 9005 2 92,47 1,99 90,63 900000001', 'Total Geral...: 2 184,95'
+  '1 - MASTERCARD 9009 2 92,48 1,99 90,64 900000001',
+  '1 - MASTERCARD 9009 2 92,47 1,99 90,63 900000001', 'Total Geral...: 2 184,95'
 ];
 
 test('Relação preserva Cx/Tu e código do vendedor para identificar o responsável', () => {
@@ -44,12 +44,12 @@ test('parcelas se somam em centavos, com NSU preservado e total impresso validad
   assert.throws(() => engine.parseCardLaunchLines(launchFixture.filter((_, i) => i !== 2)), /total impresso/);
 });
 test('parcelas idênticas são preservadas e registros de lojas diferentes não se misturam', () => {
-  const lines = engine.parseCardLaunchLines(['7-LOJA 7', '09/09/2026', '1 - MASTERCARD 9007 2 41,74 1,99 40,91 900000002', '1 - MASTERCARD 9007 2 41,74 1,99 40,91 900000002']);
+  const lines = engine.parseCardLaunchLines(['7-LOJA 7', '09/09/2026', '1 - MASTERCARD 9011 2 41,74 1,99 40,91 900000002', '1 - MASTERCARD 9011 2 41,74 1,99 40,91 900000002']);
   assert.equal(engine.aggregateCardLaunches(lines)[0].valor, 83.48);
   assert.equal(engine.aggregateCardLaunches([...lines, { ...lines[0], loja: '8' }]).length, 2);
 });
 test('valor repetido é associado pelo horário, sem usar bandeira como critério', () => {
-  const a = sale(14.99, '08:31', '9004'), b = sale(14.99, '17:02', '9006');
+  const a = sale(14.99, '08:31', '9008'), b = sale(14.99, '17:02', '9010');
   const x = { ...bank(14.99, '17:01'), bandeira: 'American Express' }, y = bank(14.99, '08:30');
   const result = engine.matchCardTransactions([a, b], [x, y]);
   assert.equal(result.matched.find(p => p.caixa === a).banco, y);
@@ -93,7 +93,7 @@ test('cobertura incompleta não vira classificação conferida', () => {
 });
 test('venda sem Lançamento permanece na conciliação de valores e nos totais do sistema', () => {
   const covered = sale(184.95, '08:49');
-  const uncovered = sale(10, '09:00', '9008');
+  const uncovered = sale(10, '09:00', '9012');
   const cielo = [bank(184.95, '08:49'), bank(10, '09:00')];
   const result = engine.reconcile([covered, uncovered], [], cielo);
   const audit = engine.buildCardAudit([covered, uncovered], engine.parseCardLaunchLines(launchFixture), cielo, result.pairs);
@@ -134,11 +134,45 @@ test('Cielo preserva bandeira, débito pré-pago, parcelas e líquido', () => {
   const parsed = engine.parseCieloPdfLines(['09/09/2026 16:23 3002105343 13.286.582/0004-09 Débito pré-pago Visa R$ 22,99 -R$ 0,20 R$ 22,79 Aprovada', '09/09/2026 09:01 3002105343 13.286.582/0004-09 Crédito parcelado loja 03x 03 Mastercard R$ 183,97 -R$ 2,94 R$ 181,03 Aprovada', '09/09/2026 11:00 Débito Visa R$ 10,00 Cancelada']);
   assert.equal(parsed.length, 2); assert.equal(parsed[0].bandeira, 'Visa'); assert.equal(parsed[0].modalidade, 'Debito'); assert.equal(parsed[0].valorLiquido, 22.79); assert.equal(parsed[1].parcelas, 3);
 });
+test('novo cadastro separa POS/TEF e reconhece abreviações, débito e faixas de crédito', () => {
+  const lines = engine.parseCardLaunchLines([
+    '1-LOJA 1', '28/09/2026',
+    '25 - POS MASTER 1X 9002 1 10,00 1,39 9,86 123',
+    '29 - POS MASTER DÉBITO 9003 1 20,00 0,85 19,83 124',
+    '15 - TEF HIPERC 2X - 3X 9004 2 15,00 1,60 14,76 125',
+    '15 - TEF HIPERC 2X - 3X 9004 2 15,00 1,60 14,76 125',
+    '9 - TEF CABAL 1X 9005 1 40,00 1,39 39,44 126'
+  ]);
+  assert.deepEqual(Array.from(lines, line => [line.canal, line.bandeira, line.modalidade, line.cadastroValido]), [
+    ['POS', 'Mastercard', 'Credito', true], ['POS', 'Mastercard', 'Debito', true],
+    ['TEF', 'Hipercard', 'Credito', true], ['TEF', 'Hipercard', 'Credito', true],
+    ['TEF', 'Cabal', 'Credito', true]
+  ]);
+  assert.deepEqual(Array.from(lines[2].faixaParcelas), [2, 3]);
+  const sales = [10, 20, 30, 40].map((valor, i) => ({ ...sale(valor, '10:00', String(9002 + i)), data: '2026-09-28', loja: '1' }));
+  const audit = engine.buildCardAudit(sales, lines, [], { matched: [], divergValor: [], sobras: [] });
+  assert.deepEqual(Array.from(engine.buildCardChannelGroups(audit), group => [group.canal, group.qtd, group.total]), [
+    ['POS', 2, 3000], ['TEF', 2, 7000]
+  ]);
+});
+test('parcela fora da faixa do cartão cadastrado aparece sem perder o vínculo com a venda', () => {
+  const launches = engine.parseCardLaunchLines([
+    '1-LOJA 1', '28/09/2026',
+    '1 - TEF MASTER 1X 9002 2 43,97 1,99 43,10 123',
+    '1 - TEF MASTER 1X 9002 2 43,97 1,99 43,10 123'
+  ]);
+  const system = { ...sale(87.94, '07:56', '9002'), data: '2026-09-28', loja: '1' };
+  const cielo = { ...bank(87.94, '07:56'), data: '2026-09-28' };
+  const row = engine.buildCardAudit([system], launches, [cielo], engine.matchCardTransactions([system], [cielo])).rows[0];
+  assert.ok(row.issues.includes('Parcelas fora da faixa do cartão cadastrado'));
+  assert.equal(row.internalOK, true);
+  assert.equal(row.installments, false);
+});
 test('PIX continua conciliando recebimentos no próximo dia útil', () => {
   const result = engine.reconcile([{ ...sale(10, null), data: '2026-09-12', modalidade: 'PIX' }], [{ ...bank(10, null), data: '2026-09-14', modalidade: 'PIX', origem: 'Sicredi' }], []);
   assert.equal(result.divergences.length, 0);
 });
 test('PDF parcialmente reconhecido é bloqueado quando o total impresso difere', () => {
-  assert.throws(() => engine.parseCaixaLines(['7-LOJA 7', '9003 Bal 9002 09/09/2026 07:02 1/ 1 53 0,0% Cartao Mag 38,48', 'Total Geral .....: 48,48']), /total impresso/);
+  assert.throws(() => engine.parseCaixaLines(['7-LOJA 7', '9007 Bal 9006 09/09/2026 07:02 1/ 1 53 0,0% Cartao Mag 38,48', 'Total Geral .....: 48,48']), /total impresso/);
   assert.throws(() => engine.parseCieloPdfLines(['2 R$ 48,48 -R$ 0,43 R$ 48,05', '09/09/2026 07:01 Débito Elo R$ 38,48 -R$ 0,33 R$ 38,15 Aprovada']), /totalizador/);
 });
