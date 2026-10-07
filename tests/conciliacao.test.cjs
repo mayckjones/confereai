@@ -10,12 +10,61 @@ function loadEngine(extra = {}){
   const shared = fs.readFileSync(path.join(root, 'js/shared.js'), 'utf8');
   vm.runInContext(shared.slice(shared.indexOf('function fmtBRL')), context);
   const source = fs.readFileSync(path.join(root, 'ferramentas/conciliacao/conciliacao.js'), 'utf8');
-  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { state, normalizarLoja, storeIdentity, storeMeta, appendStoreAudit, brandLabel, paymentLabel, parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, cardRangeWarning, buildCardGroups, buildCardChannelGroups, buildStoreRuns, reconcile }; };', context);
+  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { state, normalizeLaunchDates, dateMeta, normalizarLoja, storeIdentity, storeMeta, appendStoreAudit, brandLabel, paymentLabel, parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, cardRangeWarning, buildCardGroups, buildCardChannelGroups, buildStoreRuns, reconcile }; };', context);
   return context.window.__tool_init_conciliacao();
 }
 module.exports = { loadEngine };
 
 const engine = loadEngine();
+
+test('período invertido e emissão em cabeçalhos repetidos não mudam a data das vendas', () => {
+  const header = ['Emissao: 07/10/2026', '** Período: 10/06/26 a 10/06/26 ** Forma Pagto.: CARTÃO MAGNÉTICO'];
+  const rows = ['9009 Bal 900002 06/10/2026 10:00 3/ 1 53 0,0% Cartao Mag 10,00', '9010 Bal 900003 06/10/2026 11:00 3/ 1 53 0,0% Cartao Mag 20,00'];
+  const sales = engine.parseCaixaLines([...header, '1-LOJA 1', rows[0], ...header, rows[1], 'Total Geral...: 30,00']);
+  assert.equal(sales.length, 2);
+  assert.ok(sales.every(tx => tx.data === '2026-10-06'));
+  assert.deepEqual(Array.from(sales, tx => tx.raw), rows);
+});
+
+test('inversão do Infarma é corrigida na cópia para conciliação com evidências concordantes', () => {
+  const period = 'Periodo: 06/10/2026 a 06/10/2026 ** Loja: <Todas>';
+  const raw = '1 - MASTERCARD 9009 1 10,00 0,00 10,00 900001';
+  const launches = engine.parseCardLaunchLines([period, '1-LOJA 1', '10/06/2026', raw]);
+  const sales = [{ ...sale(10, '10:00'), data: '2026-10-06', loja: '1' }];
+  const banks = [{ ...bank(10, '10:00'), data: '2026-10-06', parcelas: 1, estabelecimento: '1029024402' }];
+  const before = JSON.stringify(launches);
+  const normalized = engine.normalizeLaunchDates(sales, banks, launches);
+  assert.equal(normalized[0].data, '2026-10-06');
+  assert.equal(normalized[0].dataOriginal, '10/06/2026');
+  assert.equal(normalized[0].periodoOriginal, period);
+  assert.equal(normalized[0].raw, raw);
+  assert.match(engine.dateMeta(normalized[0]), /10\/06\/2026/);
+  const [run] = engine.buildStoreRuns(sales, banks, launches);
+  assert.equal(run.cardAudit.rows[0].issues.length, 0);
+  assert.equal(run.divergences.length, 0);
+  assert.equal(run.parsed.lancamentos[0].data, '2026-10-06');
+  const audit = engine.buildCardAudit(sales, launches, banks, engine.matchCardTransactions(sales, banks));
+  assert.equal(audit.rows[0].internalOK, true);
+  assert.equal(JSON.stringify(launches), before);
+  assert.equal(engine.normalizeLaunchDates(sales, banks, normalized)[0], normalized[0]);
+});
+
+test('datas realmente distintas, ou sem confirmação independente, continuam bloqueadas', () => {
+  const launches = engine.parseCardLaunchLines(['Periodo: 06/10/2026 a 06/10/2026 ** Loja: 1-LOJA 1', '10/06/2026', '1 - MASTERCARD 9009 1 10,00 0,00 10,00 900001']);
+  const sales = [{ ...sale(10, '10:00'), data: '2026-10-06', loja: '1' }];
+  const banks = [{ ...bank(10, '10:00'), data: '2026-10-06', estabelecimento: '1029024402' }];
+  for(const altered of [
+    { ...launches[0], data: '2026-10-05' },
+    { ...launches[0], periodoInicio: '2026-06-10', periodoFim: '2026-06-10' },
+    { ...launches[0], periodoInicio: null, periodoFim: null }
+  ]){
+    assert.equal(engine.normalizeLaunchDates(sales, banks, [altered])[0], altered);
+    assert.throws(() => engine.buildStoreRuns(sales, banks, [altered]), /Relação: 06\/10\/2026; Cielo: 06\/10\/2026; Lançamentos:/);
+  }
+  assert.equal(engine.normalizeLaunchDates(sales, [{ ...banks[0], data: '2026-10-05' }], launches)[0], launches[0]);
+  assert.equal(engine.normalizeLaunchDates(sales, [], launches)[0], launches[0]);
+  assert.equal(engine.normalizeLaunchDates([...sales, { ...sales[0], data: '2026-10-05' }], banks, launches)[0], launches[0]);
+});
 
 test('normalização usa apenas os aliases cadastrados e preserva lojas desconhecidas', () => {
   for(const alias of ['4', 'LOJA 4', '7', 'LOJA 7', 'LOJA 7 MEG 4', 'MEG 4', '4 - LOJA 4 GONC 1', '7 - LOJA 7 MEG 4', 'LOJA_MEG_4']){
@@ -160,12 +209,12 @@ test('parcelas se somam em centavos, com NSU preservado e total impresso validad
   assert.throws(() => engine.parseCardLaunchLines(launchFixture.filter((_, i) => i !== 2)), /total impresso/);
 });
 test('parcelas idênticas são preservadas e registros de lojas diferentes não se misturam', () => {
-  const lines = engine.parseCardLaunchLines(['7-LOJA 7', '09/09/2026', '1 - MASTERCARD 9011 2 41,74 1,99 40,91 900000002', '1 - MASTERCARD 9011 2 41,74 1,99 40,91 900000002']);
+  const lines = engine.parseCardLaunchLines(['7-LOJA 7', '09/09/2026', '1 - MASTERCARD 9012 2 41,74 1,99 40,91 900000002', '1 - MASTERCARD 9012 2 41,74 1,99 40,91 900000002']);
   assert.equal(engine.aggregateCardLaunches(lines)[0].valor, 83.48);
   assert.equal(engine.aggregateCardLaunches([...lines, { ...lines[0], loja: '8' }]).length, 2);
 });
 test('valor repetido é associado pelo horário, sem usar bandeira como critério', () => {
-  const a = sale(14.99, '08:31', '9008'), b = sale(14.99, '17:02', '9010');
+  const a = sale(14.99, '08:31', '9008'), b = sale(14.99, '17:02', '9011');
   const x = { ...bank(14.99, '17:01'), bandeira: 'American Express' }, y = bank(14.99, '08:30');
   const result = engine.matchCardTransactions([a, b], [x, y]);
   assert.equal(result.matched.find(p => p.caixa === a).banco, y);
@@ -209,7 +258,7 @@ test('cobertura incompleta não vira classificação conferida', () => {
 });
 test('venda sem Lançamento permanece na conciliação de valores e nos totais do sistema', () => {
   const covered = sale(184.95, '08:49');
-  const uncovered = sale(10, '09:00', '9012');
+  const uncovered = sale(10, '09:00', '9013');
   const cielo = [bank(184.95, '08:49'), bank(10, '09:00')];
   const result = engine.reconcile([covered, uncovered], [], cielo);
   const audit = engine.buildCardAudit([covered, uncovered], engine.parseCardLaunchLines(launchFixture), cielo, result.pairs);
