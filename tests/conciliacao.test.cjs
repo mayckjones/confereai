@@ -10,12 +10,60 @@ function loadEngine(extra = {}){
   const shared = fs.readFileSync(path.join(root, 'js/shared.js'), 'utf8');
   vm.runInContext(shared.slice(shared.indexOf('function fmtBRL')), context);
   const source = fs.readFileSync(path.join(root, 'ferramentas/conciliacao/conciliacao.js'), 'utf8');
-  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { state, parsePixMatrix, parseSicredi, normalizePixStatements, buildPixStoreRuns, matchModalidade, parseCardMatrix, parseCielo, detectXlsxType, receiptMeta, cardSourceLabel, normalizeLaunchDates, dateMeta, normalizarLoja, storeIdentity, storeMeta, appendStoreAudit, brandLabel, paymentLabel, parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, cardRangeWarning, buildCardGroups, buildCardChannelGroups, buildStoreRuns, reconcile }; };', context);
+  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { state, pixExclusionReason, parsePixMatrix, parseSicredi, normalizePixStatements, buildPixStoreRuns, matchModalidade, parseCardMatrix, parseCielo, detectXlsxType, receiptMeta, cardSourceLabel, normalizeLaunchDates, dateMeta, normalizarLoja, storeIdentity, storeMeta, appendStoreAudit, brandLabel, paymentLabel, parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, cardRangeWarning, buildCardGroups, buildCardChannelGroups, buildStoreRuns, reconcile }; };', context);
   return context.window.__tool_init_conciliacao();
 }
 module.exports = { loadEngine };
 
 const engine = loadEngine();
+
+test('PIX tem cinco abas separadas pelo número da conta, independentemente do nome do arquivo', () => {
+  const stores = ['1', '2', '3', '7', '6'], accounts = ['90012-2', '90008-5', '90009-4', '90010-0', '90011-6'];
+  const receipts = accounts.flatMap(account => engine.parsePixMatrix(pixMatrix(account, [pixRow(10)]), 'arquivo-sem-loja.xls', 'Extrato'));
+  const sales = stores.map(store => pixSale(store, 10));
+  const runs = engine.buildPixStoreRuns(sales, receipts);
+  assert.deepEqual(Array.from(runs, run => run.label), ['Loja 1', 'Loja 2', 'Loja 3', 'Loja 7 MEG 4', 'Loja 6 MEG 5']);
+  assert.ok(runs.every(run => run.divergences.length === 0 && run.summary[0].banco === 10 && run.summary.length === 1));
+  assert.equal(engine.matchModalidade([sales[3]], [receipts[1]]).matched.length, 1);
+});
+
+test('repasse Cielo e valores altos ficam fora de totais e divergências, preservados para auditoria', () => {
+  const matrix = pixMatrix('90012-2', [pixRow(49.99), pixRow(90003.66, 90004, 'RECEBIMENTO PIX CIELO S.A - INSTI'), pixRow(90001, 90006), pixRow(9015.99, 90007.99)]);
+  const receipts = engine.parsePixMatrix(matrix, 'lj1.xls', 'Extrato'), before = JSON.stringify(receipts);
+  const [run] = engine.buildPixStoreRuns([pixSale('1', 49.99), pixSale('1', 9015.99, 'other')], receipts);
+  assert.equal(run.summary[0].banco, 90002.98);
+  assert.equal(run.divergences.length, 0);
+  assert.equal(run.parsed.pixExcluidos.length, 2);
+  assert.match(run.parsed.pixExcluidos[0].exclusaoPix, /Repasse Cielo/);
+  assert.equal(run.parsed.pixExcluidos[0].valor, 90003.66);
+  assert.equal(JSON.stringify(receipts), before);
+  assert.equal(engine.buildPixStoreRuns([pixSale('1', 49.99)], receipts, 9001)[0].parsed.pixExcluidos.length, 3);
+  assert.throws(() => engine.buildPixStoreRuns([], receipts, 0), /limite PIX positivo/);
+});
+
+test('conta compartilhada mantém lojas 2 e 7 separadas e vínculo ambíguo pendente, sem duplicar', () => {
+  const matrix = pixMatrix('90008-5', [pixRow(10)]);
+  const receipts = [...engine.parsePixMatrix(matrix, 'lj2.xls', 'Extrato'), ...engine.parsePixMatrix(matrix, 'lj4.xls', 'Extrato')];
+  const runs = engine.buildPixStoreRuns([pixSale('2', 10), pixSale('7', 10)], receipts);
+  assert.equal(runs.length, 3);
+  assert.equal(runs[0].parsed.sicredi.length, 0);
+  assert.equal(runs[0].summary[0].banco, 0);
+  assert.equal(runs[1].avisoPix, '');
+  assert.match(runs[1].divergences[0].observacao, /pendente/);
+  assert.equal(runs[1].parsed.sicredi.length, 0);
+  assert.equal(runs[2].summary[0].banco, 10);
+  assert.equal(runs[2].parsed.sicredi[0].origensPix.length, 2);
+});
+
+test('exportação identifica os recebimentos excluídos e mantém os valores originais', () => {
+  const sheets = [], parser = loadEngine({ XLSX: { utils: { json_to_sheet: rows => rows, book_append_sheet: (wb, rows, name) => sheets.push({ rows, name }) } } });
+  const receipts = parser.parsePixMatrix(pixMatrix('90012-2', [pixRow(90003.66, 90004, 'RECEBIMENTO PIX CIELO S.A')]), 'lj1.xls', 'Extrato');
+  parser.state.parsed = parser.buildPixStoreRuns([pixSale('1', 10)], receipts)[0].parsed;
+  parser.appendStoreAudit({});
+  const excluded = sheets[0].rows.find(row => row['Incluído no cálculo PIX'] === 'Não');
+  assert.match(excluded['Motivo da exclusão PIX'], /Repasse Cielo/);
+  assert.ok(excluded['Celulas originais'].includes('90003.66'));
+});
 
 function pixMatrix(account, rows){
   return [['Cooperativa:', '9013'], ['Conta:', account], ['Data', 'Descrição', 'Documento', 'Valor (R$)', 'Saldo (R$)'], ...rows];
@@ -23,15 +71,61 @@ function pixMatrix(account, rows){
 const pixRow = (value, balance = value, description = 'RECEBIMENTO PIX CLIENTE') => ['06/10/2026', description, 'PIX_CRED', value, balance];
 const pixSale = (loja, valor, registro = loja) => ({ loja, valor, registro, documento: registro, data: '2026-10-06', modalidade: 'PIX' });
 
+test('PIX da conta 90008-5 é distribuído por valor e horário para abas 2 e 7', () => {
+  const matrix = pixMatrix('90008-5', [
+    [...pixRow(10), '09:30:10'], [...pixRow(10), '10:00:20'], [...pixRow(20), '11:00']
+  ]);
+  matrix[2].push('Horário');
+  const receipts = engine.parsePixMatrix(matrix, 'loja2.xls', 'Extrato');
+  const sales = [{ ...pixSale('7', 10), hora: '10:00' }, { ...pixSale('2', 10), hora: '09:30' }, { ...pixSale('7', 20, '7b'), hora: '11:01' }];
+  const original = JSON.stringify([sales, receipts]);
+  const runs = engine.buildPixStoreRuns(sales, receipts);
+  assert.deepEqual(Array.from(runs, run => run.label), ['Loja 2', 'Loja 7 MEG 4']);
+  assert.equal(runs[0].summary[0].banco, 10);
+  assert.equal(runs[1].summary[0].banco, 30);
+  assert.ok(runs.every(run => run.divergences.length === 0 && run.pairs.matched.every(pair => pair.confidence === 'horario')));
+  assert.equal(runs[1].parsed.sicredi[0].contaOriginal, '90008-5');
+  assert.equal(JSON.stringify([sales, receipts]), original);
+  assert.equal(engine.buildPixStoreRuns(sales.slice().reverse(), receipts.slice().reverse())[1].summary[0].banco, 30);
+});
+
+test('PIX sem horário usa valor exclusivo da loja; valor repetido com horário empatado fica pendente', () => {
+  const receipts = engine.parsePixMatrix(pixMatrix('90008-5', [pixRow(10), pixRow(20)]), 'arquivo.xls', 'Extrato');
+  const runs = engine.buildPixStoreRuns([pixSale('2', 10), pixSale('7', 20)], receipts);
+  assert.equal(runs.length, 2);
+  assert.ok(runs.every(run => !run.divergences.length));
+  const tied = engine.buildPixStoreRuns([{ ...pixSale('2', 10), hora: '10:00' }, { ...pixSale('7', 10), hora: '10:00' }], [{ ...receipts[0], hora: '10:00' }]);
+  assert.equal(tied[2].summary[0].banco, 10);
+  assert.ok(tied.slice(0,2).every(run => !run.parsed.sicredi.length));
+  const distant = engine.matchModalidade([{ ...pixSale('7', 10), hora: '10:00' }], [{ ...receipts[0], hora: '12:00' }]);
+  assert.equal(distant.matched.length, 0);
+});
+
+test('auditoria PIX registra a loja atribuída e o horário mantendo conta e células originais', () => {
+  const sheets = [], parser = loadEngine({ XLSX: { utils: { json_to_sheet: rows => rows, book_append_sheet: (wb, rows) => sheets.push(rows) } } });
+  const matrix = pixMatrix('90008-5', [[...pixRow(10), 0.5]]);
+  matrix[2].push('Hora');
+  const receipts = parser.parsePixMatrix(matrix, 'extrato.xls', 'Extrato');
+  assert.equal(receipts[0].hora, '12:00');
+  parser.state.parsed = parser.buildPixStoreRuns([{ ...pixSale('7', 10), hora: '12:01' }], receipts)[0].parsed;
+  parser.appendStoreAudit({});
+  const row = sheets[0].find(row => row['Conta PIX']);
+  assert.equal(row['Conta PIX'], '90008-5');
+  assert.equal(row['Loja atribuída na conciliação'], 'Loja 7 MEG 4');
+  assert.match(row['Critério do vínculo PIX'], /horário próximo/);
+  assert.equal(row['Celulas originais'], JSON.stringify(matrix[3]));
+  assert.equal(receipts[0].lojaConciliada, undefined);
+});
+
 test('Carteira Digital vira PIX e o parser preserva os recebimentos e a conta original', () => {
   const sales = engine.parseCaixaLines(['7-LOJA 7 MEG 4', '9014 Bal 900004 06/10/2026 11:47 3/ 1 53 0,0% Cart. Dig 10,00']);
   assert.equal(sales[0].modalidade, 'PIX');
-  const matrix = pixMatrix('90003-5', [pixRow(10), pixRow(-10), pixRow(0), pixRow(30, 40, 'PAGAMENTO PIX CLIENTE'), pixRow(40, 80, 'CIELO CREDITO MASTER')]);
+  const matrix = pixMatrix('90008-5', [pixRow(10), pixRow(-10), pixRow(0), pixRow(30, 40, 'PAGAMENTO PIX CLIENTE'), pixRow(40, 80, 'CIELO CREDITO MASTER')]);
   const before = JSON.stringify(matrix);
   const [receipt] = engine.parsePixMatrix(matrix, 'extrato lj2.xls', 'Extrato');
   assert.equal(receipt.valor, 10);
-  assert.equal(receipt.contaOriginal, '90003-5');
-  assert.equal(receipt.contaPix, '9013|90003-5');
+  assert.equal(receipt.contaOriginal, '90008-5');
+  assert.equal(receipt.contaPix, '90008-5');
   assert.deepEqual(Array.from(receipt.lojasCanonicas), ['2', 'LOJA_MEG_4']);
   assert.equal(receipt.linhasOriginais[0].linha, 4);
   assert.equal(JSON.stringify(receipt.linhasOriginais[0].celulas), JSON.stringify(matrix[3]));
@@ -39,7 +133,7 @@ test('Carteira Digital vira PIX e o parser preserva os recebimentos e a conta or
 });
 
 test('extratos idênticos lj2/lj4 são contados uma vez e pagamentos repetidos são preservados', () => {
-  const matrix = pixMatrix('90003-5', [pixRow(10), pixRow(10)]);
+  const matrix = pixMatrix('90008-5', [pixRow(10), pixRow(10)]);
   const first = engine.parsePixMatrix(matrix, 'extrato lj2.xls', 'Extrato');
   const second = engine.parsePixMatrix(matrix, 'extrato lj4.xls', 'Extrato');
   const before = JSON.stringify([first, second]);
@@ -49,58 +143,18 @@ test('extratos idênticos lj2/lj4 são contados uma vez e pagamentos repetidos s
   assert.ok(unique.every(tx => tx.origensPix.length === 2));
   assert.equal(engine.normalizePixStatements(unique).length, 2);
   assert.equal(JSON.stringify([first, second]), before);
-  const other = engine.parsePixMatrix(pixMatrix('90004-4', [pixRow(10), pixRow(10)]), 'lj3.xls', 'Extrato');
+  const other = engine.parsePixMatrix(pixMatrix('90009-4', [pixRow(10), pixRow(10)]), 'lj3.xls', 'Extrato');
   assert.equal(engine.normalizePixStatements([...first, ...other]).length, 4);
-});
-
-test('PIX de contas diferentes não cruzam e a conta compartilhada tem subtotais por loja', () => {
-  const receipts = [
-    ...engine.parsePixMatrix(pixMatrix('90006-2', [pixRow(10)]), 'lj1.xls', 'Extrato'),
-    ...engine.parsePixMatrix(pixMatrix('90004-4', [pixRow(10)]), 'lj3.xls', 'Extrato'),
-    ...engine.parsePixMatrix(pixMatrix('90003-5', [pixRow(20), pixRow(30)]), 'lj2.xls', 'Extrato'),
-    ...engine.parsePixMatrix(pixMatrix('90005-6', [pixRow(40)]), 'lj5.xls', 'Extrato')
-  ];
-  const sales = [pixSale('1', 10), pixSale('3', 10), pixSale('2', 20), pixSale('7', 30), pixSale('6', 40)];
-  const runs = engine.buildPixStoreRuns(sales, receipts);
-  assert.equal(runs.length, 4);
-  assert.ok(runs.every(run => run.divergences.length === 0));
-  const shared = runs.find(run => run.accountPix === '9013|90003-5');
-  assert.equal(shared.summary[0].caixa, 50);
-  assert.equal(shared.summary[0].banco, 50);
-  assert.deepEqual(Array.from(shared.summary.slice(1), row => row.caixa), [20, 30]);
-  assert.equal(engine.matchModalidade([sales[0]], [receipts[1]]).matched.length, 0);
-});
-
-test('valores PIX iguais de lojas diferentes na conta compartilhada ficam pendentes', () => {
-  const sales = [pixSale('2', 10), pixSale('4', 10)];
-  const receipts = engine.parsePixMatrix(pixMatrix('90003-5', [pixRow(10)]), 'lj2.xls', 'Extrato');
-  const [run] = engine.buildPixStoreRuns(sales, receipts);
-  assert.equal(run.pairs.matched.length, 0);
-  assert.equal(run.pairs.ambiguous.size, 2);
-  assert.equal(run.pairs.ausentes.length, 2);
-  assert.equal(run.pairs.sobras.length, 1);
-  assert.ok(run.divergences.filter(row => row.tipo === 'ausente_banco').every(row => /sem vínculo único/.test(row.observacao)));
-});
-
-test('créditos PIX sem venda correspondente ficam como sobras, sem inventar valor divergente', () => {
-  const receipts = engine.parsePixMatrix(pixMatrix('90006-2', [pixRow(90001, 90001, 'RECEBIMENTO PIX CIELO S.A')]), 'lj1.xls', 'Extrato');
-  const [run] = engine.buildPixStoreRuns([pixSale('1', 10)], receipts);
-  assert.equal(run.pairs.divergValor.length, 0);
-  assert.equal(run.pairs.ausentes.length, 1);
-  assert.equal(run.pairs.sobras.length, 1);
-  assert.equal(run.summary[0].banco, 90001);
-  assert.throws(() => engine.buildPixStoreRuns([pixSale('3', 10)], receipts), /Falta o extrato PIX/);
-  assert.throws(() => engine.buildPixStoreRuns([pixSale('1', 10)], engine.parsePixMatrix(pixMatrix('90007-0', [pixRow(10)]), 'unknown.xls', 'Extrato')), /não cadastrada/);
 });
 
 test('PIX exporta as duas origens do recebimento sem alterar os dados extraídos', () => {
   const sheets = [];
   const parser = loadEngine({ XLSX: { utils: { json_to_sheet: rows => rows, book_append_sheet: (wb, rows, name) => sheets.push({ rows, name }) } } });
-  const matrix = pixMatrix('90003-5', [pixRow(10)]);
+  const matrix = pixMatrix('90008-5', [pixRow(10)]);
   parser.state.parsed.sicredi = parser.normalizePixStatements([...parser.parsePixMatrix(matrix, 'lj2.xls', 'Extrato'), ...parser.parsePixMatrix(matrix, 'lj4.xls', 'Extrato')]);
   parser.appendStoreAudit({});
   assert.equal(sheets[0].rows.length, 2);
-  assert.equal(sheets[0].rows[0]['Conta PIX'], '90003-5');
+  assert.equal(sheets[0].rows[0]['Conta PIX'], '90008-5');
   assert.equal(sheets[0].rows[1]['Arquivo'], 'lj4.xls');
   assert.match(sheets[0].rows[1]['Origem duplicada'], /contado uma vez/);
   assert.equal(sheets[0].rows[1]['Celulas originais'], JSON.stringify(matrix[3]));
@@ -472,7 +526,7 @@ test('venda sem Lançamento permanece na conciliação de valores e nos totais d
   assert.equal(result.summary[0].caixa, 194.95);
   assert.equal(audit.rows.length, 2);
   assert.ok(audit.rows.find(row => row.sale === uncovered).issues.includes('Sem lançamento interno'));
-  assert.equal(categories.reduce((sum, group) => sum + group.sistema, 0), 90002);
+  assert.equal(categories.reduce((sum, group) => sum + group.sistema, 0), 90005);
   assert.equal(categories.find(group => group.categoria.startsWith('Não identificada')).sistema, 9001);
 });
 test('quatro extratos Cielo geram quatro lojas isoladas e excluem a loja 2', () => {
