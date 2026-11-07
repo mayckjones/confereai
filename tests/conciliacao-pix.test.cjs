@@ -12,7 +12,7 @@ function loadEngine(){
   const shared = fs.readFileSync(path.join(root, 'js/shared.js'), 'utf8');
   vm.runInContext(shared.slice(shared.indexOf('function fmtBRL')), context);
   const source = fs.readFileSync(path.join(root, 'ferramentas/conciliacao/conciliacao.js'), 'utf8');
-  vm.runInContext(source.slice(0, source.indexOf('var dropzone =')) + '\nreturn { isRelacaoPix, parseRelacaoPix, parseExtratoPix, conciliarPix, planilhasPix, PIX_STATUS, storeName }; };', context);
+  vm.runInContext(source.slice(0, source.indexOf('var dropzone =')) + '\nreturn { isRelacaoPix, parseRelacaoPix, parseExtratoPix, conciliarPix, planilhasPix, pixLadoALado, PIX_STATUS, storeName }; };', context);
   return context.window.__tool_init_conciliacao();
 }
 const engine = loadEngine();
@@ -133,7 +133,37 @@ test('regras: valor exato, Dom na conta da Loja 5, pagamento dividido, centavos 
   assert.deepEqual(plain(contas['83679-6'].composicao.map(x => [x.tipo, x.valor])), [['centavos', 4], ['outrasLojas', 2000], ['semVenda', 1000], ['naoEncontradas', -994]]);
   r.porConta.forEach(c => assert.equal(c.composicao.reduce((s, x) => s + x.valor, 0), c.diferenca, c.conta));
   assert.equal(r.ponte.checagem, 0);
-  assert.deepEqual(plain(r.porLoja.map(l => [l.nome, l.situacao])), [['Loja 1', 'PENDENTE'], ['Loja 2', '100% CONCILIADO'], ['Loja 3', '100% CONCILIADO'], ['Loja 4', '100% CONCILIADO'], ['Loja 5', 'PENDENTE']]);
+  // Só a venda sem Pix deixa a loja pendente: Pix a mais, centavos a mais e outra conta não.
+  assert.deepEqual(plain(r.porLoja.map(l => [l.nome, l.situacao])), [['Loja 1', 'PENDENTE'], ['Loja 2', 'CONCILIADO'], ['Loja 3', 'CONCILIADO'], ['Loja 4', 'CONCILIADO'], ['Loja 5', 'PENDENTE']]);
+});
+
+test('vendas lidas lado a lado por loja: delivery de outra loja, Pix a mais na altura do extrato e lojas da mesma conta separadas', () => {
+  const r = cenario();
+  const linhas = loja => engine.pixLadoALado(r, loja).linhas.map(l => [l.venda ? l.venda.registro : 'sem venda', l.pix.map(p => p.centavos).join('+'), l.pendente ? 'pendente' : l.atencao ? 'atenção' : l.extra ? 'a mais' : 'ok', l.outraLoja ? 'outra loja' : l.outraConta ? 'outra conta' : '']);
+  assert.deepEqual(plain(linhas('1')), [['10', '1000', 'ok', ''], ['11', '2000', 'ok', 'outra conta'], ['12', '', 'pendente', '']]);
+  assert.deepEqual(plain(linhas('6')), [
+    ['60', '3000', 'ok', ''], ['11', '2000', 'ok', 'outra loja'], ['61', '1500', 'ok', ''],
+    ['62', '500+3900', 'ok', ''], ['sem venda', '1000', 'a mais', ''], ['63', '', 'pendente', '']
+  ]);
+  assert.deepEqual(plain(linhas('2')), [['20', '800', 'ok', '']], 'a venda da Loja 4 fica só na aba da Loja 4');
+  assert.deepEqual(plain(linhas('7')), [['70', '800', 'ok', '']]);
+  assert.deepEqual(plain(linhas('3')), [['30', '1200', 'ok', ''], ['sem venda', '5000', 'a mais', '']]);
+  const l5 = engine.pixLadoALado(r, '6');
+  assert.deepEqual([l5.vendas, l5.pix, l5.pendentes, l5.atencao, l5.extras, l5.observacoes], [4, 6, 1, 0, 1, 3]);
+});
+
+test('Pix a mais não acusa pendência; recebido a menos pede conferência sem deixar a venda pendente', () => {
+  const rel = engine.parseRelacaoPix([...cabecalho, '3-LOJA 3 TESTE', venda(1, 'Bal', '10:00', '10,03'), venda(2, 'Bal', '11:00', '20,00')]);
+  const r = engine.conciliarPix(rel, [extratoLido('75079-4', [
+    ['05/11/2026', '11111111111 CLIENTE A', 10], ['05/11/2026', '22222222222 CLIENTE B', 20], ['05/11/2026', '33333333333 CLIENTE C', 99]
+  ])]);
+  assert.deepEqual(plain(r.vendas.map(v => [v.status, v.diferenca])), [[S.diferenca, -3], [S.conciliado, 0]]);
+  assert.equal(r.naoEncontradas.length, 0);
+  assert.equal(r.aMenos.length, 1);
+  const loja3 = r.porLoja.find(l => l.loja === '3');
+  assert.deepEqual(plain([loja3.situacao, loja3.qtdAMenos, loja3.valorAMenos]), ['CONCILIADO', 1, 3]);
+  const lado = engine.pixLadoALado(r, '3');
+  assert.deepEqual([lado.pendentes, lado.atencao, lado.extras], [0, 1, 1]);
 });
 
 test('centavos: 0,05 entra; 0,06 não; dois Pix de pagadores diferentes não somam', () => {
