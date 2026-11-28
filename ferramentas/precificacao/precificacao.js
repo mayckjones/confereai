@@ -274,28 +274,44 @@ var ENTRE_GRUPOS = 4;  // espaço antes de uma loja que começa no meio da folha
 var RODAPE = 4;        // faixa do número da folha
 var FOLGA = 1;         // sobra para o arredondamento do navegador não criar folha em branco
 
-// Divide as etiquetas em folhas, do jeito que vão sair na impressora. grupos: [{ titulo, itens }].
+// Divide as etiquetas em folhas, do jeito que vão sair na impressora. grupos: [{ titulo, itens, partes? }].
 // Cada folha começa com o nome da loja (repetido quando ela continua da folha anterior); a loja
 // seguinte começa na mesma folha só se couberem o nome e pelo menos uma linha de etiquetas.
+// partes: [{ itens, lw }] quando a loja tem etiquetas de larguras diferentes (ex.: ofertas e depois
+// as sem oferta). Cada parte ocupa linhas inteiras, com o número de colunas da sua largura.
 function paginar(grupos, lw, lh, papel){
   var p = PAPEIS[papel] || PAPEIS.a4;
   var largura = p.largura - 2 * p.margem, altura = p.altura - 2 * p.margem - FOLGA, util = altura - RODAPE;
-  var colunas = Math.max(1, Math.floor((largura + VAO) / (lw + VAO)));
+  function colunasPara(w){ return Math.max(1, Math.floor((largura + VAO) / (w + VAO))); }
   function linhasQueCabem(usado){ return Math.max(1, Math.floor((util - usado + VAO) / (lh + VAO))); }
+  var colunas = colunasPara(lw);
   var folhas = [], folha = null, usado = 0;
   grupos.forEach(function(g){
-    var i = 0;
-    while(i < g.itens.length){
-      var antes = folha ? ENTRE_GRUPOS : 0;
-      if(!folha || usado + antes + p.titulo + lh > util){ folha = { blocos: [] }; folhas.push(folha); usado = 0; antes = 0; }
-      usado += antes + p.titulo;
-      var n = Math.min(linhasQueCabem(usado) * colunas, g.itens.length - i);
-      folha.blocos.push({ titulo: g.titulo, total: g.itens.length, continua: i > 0, itens: g.itens.slice(i, i + n) });
-      var linhas = Math.ceil(n / colunas);
-      usado += linhas * lh + (linhas - 1) * VAO;
-      i += n;
-      if(i < g.itens.length) folha = null;
-    }
+    var partes = (g.partes || [{ itens: g.itens, lw: lw }]).filter(function(pt){ return pt.itens.length; });
+    var total = partes.reduce(function(t, pt){ return t + pt.itens.length; }, 0);
+    var feitos = 0, bloco = null;
+    partes.forEach(function(pt){
+      var col = colunasPara(pt.lw || lw), i = 0;
+      while(i < pt.itens.length){
+        if(!bloco){
+          var antes = folha ? ENTRE_GRUPOS : 0;
+          if(!folha || usado + antes + p.titulo + lh > util){ folha = { blocos: [] }; folhas.push(folha); usado = 0; antes = 0; }
+          usado += antes + p.titulo;
+          bloco = { titulo: g.titulo, total: total, continua: feitos > 0, itens: [], partes: [] };
+          folha.blocos.push(bloco);
+        }
+        var vao = bloco.itens.length ? VAO : 0;
+        var cabem = Math.floor((util - usado - vao + VAO) / (lh + VAO));
+        if(cabem < 1){ bloco = null; folha = null; continue; }
+        var n = Math.min(cabem * col, pt.itens.length - i), pedaco = pt.itens.slice(i, i + n);
+        bloco.partes.push({ lw: pt.lw || lw, colunas: col, itens: pedaco });
+        bloco.itens = bloco.itens.concat(pedaco);
+        var linhas = Math.ceil(n / col);
+        usado += vao + linhas * lh + (linhas - 1) * VAO;
+        i += n; feitos += n;
+        if(i < pt.itens.length){ bloco = null; folha = null; }
+      }
+    });
   });
   return { folhas: folhas, colunas: colunas, porFolha: colunas * linhasQueCabem(p.titulo), largura: largura, altura: altura };
 }
@@ -316,6 +332,7 @@ var LABEL_CSS = [
   '.prec-sheet .folha-n .sep{margin:0 1.5mm}',
   '.prec-sheet .grp + .grp{margin-top:' + ENTRE_GRUPOS + 'mm}',
   '.prec-sheet .grid{display:grid;gap:' + VAO + 'mm;justify-content:start}',
+  '.prec-sheet .grid + .grid{margin-top:' + VAO + 'mm}',
   '.prec-sheet .grp-h{height:' + (PAPEIS.a4.titulo - 1.5) + 'mm;margin:0 0 1.5mm;font:800 15pt/1 var(--f-display);text-transform:uppercase;letter-spacing:.03em;color:#111;display:flex;align-items:baseline;gap:4mm;border-bottom:1.5px solid #111;padding-bottom:.8mm;white-space:nowrap;overflow:hidden}',
   '.prec-sheet .grp-t{font:inherit;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}',
   '.prec-sheet .grp-h span{flex:none;font:500 8pt/1 var(--f-body);color:#555;text-transform:none;letter-spacing:0}',
@@ -326,7 +343,7 @@ var LABEL_CSS = [
   '.lbl .name{flex:1;min-width:0;font:700 calc(var(--s)*8.5pt)/1.15 var(--f-body);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-transform:uppercase}',
   '.lbl .prices{display:flex;align-items:flex-end;justify-content:space-between;gap:2mm;margin-top:auto}',
   '.lbl .de{font:500 calc(var(--s)*8pt)/1 var(--f-body);color:#444}',
-  '.lbl .de s{text-decoration-thickness:1.5px}',
+  '.lbl .de s{text-decoration-thickness:.75px}',
   '.lbl .por{display:flex;align-items:flex-start;gap:.6mm;font-family:var(--f-display);font-weight:800;line-height:.85;color:#111}',
   '.lbl .por .rs{font-size:calc(var(--s)*10pt);margin-top:1mm}',
   '.lbl .por .val{font-size:calc(var(--s)*30pt)}',
@@ -342,6 +359,19 @@ var LABEL_CSS = [
   '.lbl.plain .por .val{font-size:calc(var(--s)*32pt)}',
   '.lbl.plain .prices{margin-top:auto;margin-bottom:auto}',
   '.lbl.plain .foot{margin-top:0}',
+  // Sem oferta no tamanho econômico: mais estreita (48 mm), mesmo desenho, letras ajustadas.
+  '.lbl.mini{padding:1.8mm 2mm}',
+  '.lbl.mini .top{gap:1.5mm}',
+  '.lbl.mini .logo{height:6.5mm}',
+  '.lbl.mini .name{font-size:7pt;line-height:1.12}',
+  '.lbl.mini .por .rs{font-size:9pt}',
+  '.lbl.mini .por .val{font-size:29pt}',
+  '.lbl.mini .por .cents{font-size:14pt}',
+  '.lbl.mini .foot{gap:1.5mm}',
+  '.lbl.mini .bcw{max-width:60%}',
+  '.lbl.mini .foot svg{height:8mm}',
+  '.lbl.mini .meta{font-size:5.2pt;white-space:nowrap}',
+  '.lbl.mini .meta .cod{font-size:6.8pt}',
   '.prec-sheet.termica{width:calc(80mm + 16mm)}',
   '.prec-sheet.termica .grp-h{height:' + (PAPEIS.termica.titulo - 1.5) + 'mm;font-size:12pt;flex-direction:column;align-items:flex-start;justify-content:flex-end;gap:.8mm}',
   '.prec-sheet.termica .lbl{border:none;border-bottom:1px dashed #000;border-radius:0}',
@@ -531,19 +561,27 @@ function renderTabela(){
 }
 
 /* ---------- Passo 3: etiquetas ---------- */
+// Tamanho econômico: com oferta 58 mm (3 por linha), sem oferta 48 mm (4 por linha); altura 32 mm.
+var LARG_OFERTA = 58, LARG_MINI = 48;
+function ehOferta(r){ return r.tipo === 'down' && r.de != null; }
+
 function medidas(){
   var termica = el('precPapel').value === 'termica';
-  var lw, lh;
-  if(termica){ lw = 72; lh = 32; } else { var m = el('precSize').value.split('x').map(Number); lw = m[0]; lh = m[1]; }
-  return { termica: termica, papel: termica ? 'termica' : 'a4', lw: lw, lh: lh, escala: Math.max(0.6, Math.min(lw / 66, lh / 36, 1.35)) };
+  var lw, lh, mista = false;
+  if(termica){ lw = 72; lh = 32; }
+  else if(el('precSize').value === 'mista'){ lw = LARG_OFERTA; lh = 32; mista = true; }
+  else { var m = el('precSize').value.split('x').map(Number); lw = m[0]; lh = m[1]; }
+  return { termica: termica, papel: termica ? 'termica' : 'a4', lw: lw, lh: lh, mista: mista, lwMini: LARG_MINI,
+    escala: Math.max(0.6, Math.min(lw / 66, lh / 36, 1.35)) };
 }
 
-function htmlEtiqueta(r, i, comBarras){
-  var promo = r.tipo === 'down' && r.de != null;
+function htmlEtiqueta(r, i, comBarras, mini){
+  var promo = ehOferta(r);
+  mini = mini && !promo;
   var partes = r.por.toFixed(2).split('.');
   var off = promo ? Math.round((1 - r.por / r.de) * 100) : 0;
   var barras = comBarras ? codigoBarras(r.ean) : '';
-  return '<div class="lbl ' + (promo ? '' : 'plain') + '">' +
+  return '<div class="lbl ' + (promo ? '' : 'plain') + (mini ? ' mini" style="--lw:' + LARG_MINI + 'mm' : '') + '">' +
     '<div class="top"><img class="logo" src="' + LOGO_URL + '" alt="Rede Lucena"><div class="name">' + esc(nomeEtiqueta(r.descricao)) + '</div></div>' +
     '<div class="prices"><div>' + (promo ? '<div class="de">De <s>R$ ' + brl(r.de) + '</s></div>' : '') +
       '<div class="por"><span class="rs">' + (promo ? 'Por R$' : 'R$') + '</span><span class="val">' + Number(partes[0]).toLocaleString('pt-BR') + '</span><span class="cents">,' + partes[1] + '</span></div></div>' +
@@ -562,14 +600,15 @@ function renderEtiquetas(){
   sheet.style.setProperty('--s', md.escala);
   var quais = el('precQuais').value;
   if(quais === 'manuais') linhas = [];
+  function poe(g, r, html){ g.html.push(html); (ehOferta(r) ? g.ofertas : g.normais).push(html); }
   var grupos = [];
   if(quais !== 'lista'){
     var manuais = S.manuais.slice().sort(function(a, b){ return (a.loja || 0) - (b.loja || 0); });
     manuais.forEach(function(r, i){
       var titulo = 'ETIQUETAS MANUAIS · ' + (r.loja ? nomeLoja(r.loja) : 'SEM LOJA');
       var g = grupos[grupos.length - 1];
-      if(!g || g.titulo !== titulo){ g = { titulo: titulo, html: [] }; grupos.push(g); }
-      for(var q = 0; q < r.quantidade; q++) g.html.push(htmlEtiqueta(r, 'm' + i + '_' + q, comBarras));
+      if(!g || g.titulo !== titulo){ g = { titulo: titulo, html: [], ofertas: [], normais: [] }; grupos.push(g); }
+      for(var q = 0; q < r.quantidade; q++) poe(g, r, htmlEtiqueta(r, 'm' + i + '_' + q, comBarras, md.mista));
     });
   }
   var LIMITE = 1500;
@@ -577,8 +616,8 @@ function renderEtiquetas(){
   var foraDoLimite = linhas.length - lista.length;
   lista.forEach(function(r, i){
     var g = grupos[grupos.length - 1];
-    if(!g || g.loja !== r.loja){ g = { loja: r.loja, titulo: nomeLoja(r.loja), html: [] }; grupos.push(g); }
-    g.html.push(htmlEtiqueta(r, i, comBarras));
+    if(!g || g.loja !== r.loja){ g = { loja: r.loja, titulo: nomeLoja(r.loja), html: [], ofertas: [], normais: [] }; grupos.push(g); }
+    poe(g, r, htmlEtiqueta(r, i, comBarras, md.mista));
   });
   var total = grupos.reduce(function(t, g){ return t + g.html.length; }, 0);
   el('precLblCount').textContent = foraDoLimite > 0
@@ -592,7 +631,12 @@ function renderEtiquetas(){
   }
   el('precEtiquetas').hidden = !S.linhas.length && !S.manuais.length;
   var papel = PAPEIS[md.papel];
-  var pag = paginar(grupos.map(function(g){ return { titulo: g.titulo, itens: g.html }; }), md.lw, md.lh, md.papel);
+  // No tamanho econômico, cada loja sai com as ofertas primeiro (58 mm) e depois as sem oferta (48 mm).
+  var pag = paginar(grupos.map(function(g){
+    return md.mista && !md.termica
+      ? { titulo: g.titulo, itens: g.ofertas.concat(g.normais), partes: [{ itens: g.ofertas, lw: md.lw }, { itens: g.normais, lw: md.lwMini }] }
+      : { titulo: g.titulo, itens: g.html };
+  }), md.lw, md.lh, md.papel);
   var nFolhas = pag.folhas.length;
   sheet.style.setProperty('--fw', pag.largura + 'mm');
   sheet.style.setProperty('--fh', pag.altura + 'mm');
@@ -607,7 +651,9 @@ function renderEtiquetas(){
     return '<div class="folha">' + f.blocos.map(function(b){
       return '<section class="grp"><h3 class="grp-h"><b class="grp-t">' + esc(b.titulo) + '</b><span>' + (b.continua ? 'continuação · ' : '') +
         b.total + ' etiqueta' + (b.total > 1 ? 's' : '') + '</span></h3>' +
-        '<div class="grid" style="grid-template-columns:repeat(' + pag.colunas + ',' + md.lw + 'mm)">' + b.itens.join('') + '</div></section>';
+        b.partes.map(function(pt){
+          return '<div class="grid" style="grid-template-columns:repeat(' + pt.colunas + ',' + pt.lw + 'mm)">' + pt.itens.join('') + '</div>';
+        }).join('') + '</section>';
     }).join('') + '<div class="folha-n">' + esc(dt.data) + '<span class="sep">·</span>' + (n + 1) + ' / ' + nFolhas + '</div></div>';
   }).join('') : '<div class="empty">Nenhuma etiqueta selecionada.</div>';
   if(comBarras && window.JsBarcode){
