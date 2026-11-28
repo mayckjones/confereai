@@ -209,20 +209,6 @@ test('folhas: a loja seguinte só começa na mesma folha se couber pelo menos um
   assert.deepEqual(simples(separa.folhas.map(f => f.blocos.map(b => b.titulo))), [['A'], ['B']], 'com 7 linhas de A não cabe o nome de B e mais uma linha');
 });
 
-test('folhas: tamanho econômico põe as ofertas (58 mm, 3 por linha) antes das sem oferta (48 mm, 4 por linha)', () => {
-  const ofertas = itens(13, 'o'), normais = itens(24, 'n');
-  const pag = e.paginar([{ titulo: 'LOJA 1', itens: ofertas.concat(normais), partes: [{ itens: ofertas, lw: 58 }, { itens: normais, lw: 48 }] }], 58, 32, 'a4');
-  assert.equal(pag.folhas.length, 2, '5 linhas de oferta + 3 de sem oferta na 1ª folha; o resto na 2ª');
-  const b1 = pag.folhas[0].blocos[0], b2 = pag.folhas[1].blocos[0];
-  assert.deepEqual(simples(b1.partes.map(pt => [pt.lw, pt.colunas, pt.itens.length])), [[58, 3, 13], [48, 4, 12]]);
-  assert.deepEqual(simples(b2.partes.map(pt => [pt.lw, pt.colunas, pt.itens.length])), [[48, 4, 12]]);
-  assert.equal(b2.continua, true);
-  assert.equal(b1.total, 37);
-  assert.deepEqual(simples(pag.folhas.flatMap(f => f.blocos.flatMap(b => b.itens))), ofertas.concat(normais), 'nenhuma etiqueta some nem troca de ordem');
-  const soNormais = e.paginar([{ titulo: 'LOJA 2', itens: itens(32), partes: [{ itens: [], lw: 58 }, { itens: itens(32), lw: 48 }] }], 58, 32, 'a4');
-  assert.equal(soNormais.folhas.length, 1, 'sem oferta: 32 por folha (4 × 8)');
-});
-
 test('data: reconhece datas em vários formatos e ignora datas impossíveis', () => {
   assert.deepEqual(simples(e.acharDatas('Emitido em 24/11/2026 10:35')), ['24/11/2026']);
   assert.deepEqual(simples(e.acharDatas('loja 1 5-11-2026.xls')), ['05/11/2026']);

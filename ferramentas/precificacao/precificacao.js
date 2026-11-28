@@ -274,44 +274,28 @@ var ENTRE_GRUPOS = 4;  // espaço antes de uma loja que começa no meio da folha
 var RODAPE = 4;        // faixa do número da folha
 var FOLGA = 1;         // sobra para o arredondamento do navegador não criar folha em branco
 
-// Divide as etiquetas em folhas, do jeito que vão sair na impressora. grupos: [{ titulo, itens, partes? }].
+// Divide as etiquetas em folhas, do jeito que vão sair na impressora. grupos: [{ titulo, itens }].
 // Cada folha começa com o nome da loja (repetido quando ela continua da folha anterior); a loja
 // seguinte começa na mesma folha só se couberem o nome e pelo menos uma linha de etiquetas.
-// partes: [{ itens, lw }] quando a loja tem etiquetas de larguras diferentes (ex.: ofertas e depois
-// as sem oferta). Cada parte ocupa linhas inteiras, com o número de colunas da sua largura.
 function paginar(grupos, lw, lh, papel){
   var p = PAPEIS[papel] || PAPEIS.a4;
   var largura = p.largura - 2 * p.margem, altura = p.altura - 2 * p.margem - FOLGA, util = altura - RODAPE;
-  function colunasPara(w){ return Math.max(1, Math.floor((largura + VAO) / (w + VAO))); }
+  var colunas = Math.max(1, Math.floor((largura + VAO) / (lw + VAO)));
   function linhasQueCabem(usado){ return Math.max(1, Math.floor((util - usado + VAO) / (lh + VAO))); }
-  var colunas = colunasPara(lw);
   var folhas = [], folha = null, usado = 0;
   grupos.forEach(function(g){
-    var partes = (g.partes || [{ itens: g.itens, lw: lw }]).filter(function(pt){ return pt.itens.length; });
-    var total = partes.reduce(function(t, pt){ return t + pt.itens.length; }, 0);
-    var feitos = 0, bloco = null;
-    partes.forEach(function(pt){
-      var col = colunasPara(pt.lw || lw), i = 0;
-      while(i < pt.itens.length){
-        if(!bloco){
-          var antes = folha ? ENTRE_GRUPOS : 0;
-          if(!folha || usado + antes + p.titulo + lh > util){ folha = { blocos: [] }; folhas.push(folha); usado = 0; antes = 0; }
-          usado += antes + p.titulo;
-          bloco = { titulo: g.titulo, total: total, continua: feitos > 0, itens: [], partes: [] };
-          folha.blocos.push(bloco);
-        }
-        var vao = bloco.itens.length ? VAO : 0;
-        var cabem = Math.floor((util - usado - vao + VAO) / (lh + VAO));
-        if(cabem < 1){ bloco = null; folha = null; continue; }
-        var n = Math.min(cabem * col, pt.itens.length - i), pedaco = pt.itens.slice(i, i + n);
-        bloco.partes.push({ lw: pt.lw || lw, colunas: col, itens: pedaco });
-        bloco.itens = bloco.itens.concat(pedaco);
-        var linhas = Math.ceil(n / col);
-        usado += vao + linhas * lh + (linhas - 1) * VAO;
-        i += n; feitos += n;
-        if(i < pt.itens.length){ bloco = null; folha = null; }
-      }
-    });
+    var i = 0;
+    while(i < g.itens.length){
+      var antes = folha ? ENTRE_GRUPOS : 0;
+      if(!folha || usado + antes + p.titulo + lh > util){ folha = { blocos: [] }; folhas.push(folha); usado = 0; antes = 0; }
+      usado += antes + p.titulo;
+      var n = Math.min(linhasQueCabem(usado) * colunas, g.itens.length - i);
+      folha.blocos.push({ titulo: g.titulo, total: g.itens.length, continua: i > 0, itens: g.itens.slice(i, i + n) });
+      var linhas = Math.ceil(n / colunas);
+      usado += linhas * lh + (linhas - 1) * VAO;
+      i += n;
+      if(i < g.itens.length) folha = null;
+    }
   });
   return { folhas: folhas, colunas: colunas, porFolha: colunas * linhasQueCabem(p.titulo), largura: largura, altura: altura };
 }
@@ -332,7 +316,6 @@ var LABEL_CSS = [
   '.prec-sheet .folha-n .sep{margin:0 1.5mm}',
   '.prec-sheet .grp + .grp{margin-top:' + ENTRE_GRUPOS + 'mm}',
   '.prec-sheet .grid{display:grid;gap:' + VAO + 'mm;justify-content:start}',
-  '.prec-sheet .grid + .grid{margin-top:' + VAO + 'mm}',
   '.prec-sheet .grp-h{height:' + (PAPEIS.a4.titulo - 1.5) + 'mm;margin:0 0 1.5mm;font:800 15pt/1 var(--f-display);text-transform:uppercase;letter-spacing:.03em;color:#111;display:flex;align-items:baseline;gap:4mm;border-bottom:1.5px solid #111;padding-bottom:.8mm;white-space:nowrap;overflow:hidden}',
   '.prec-sheet .grp-t{font:inherit;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}',
   '.prec-sheet .grp-h span{flex:none;font:500 8pt/1 var(--f-body);color:#555;text-transform:none;letter-spacing:0}',
@@ -359,7 +342,7 @@ var LABEL_CSS = [
   '.lbl.plain .por .val{font-size:calc(var(--s)*32pt)}',
   '.lbl.plain .prices{margin-top:auto;margin-bottom:auto}',
   '.lbl.plain .foot{margin-top:0}',
-  // Sem oferta no tamanho econômico: mais estreita (48 mm), mesmo desenho, letras ajustadas.
+  // Tamanho econômico (48 mm): mesmo desenho, letras ajustadas à largura; o nome comprido encolhe em ajustarNomes().
   '.lbl.mini{padding:1.8mm 2mm}',
   '.lbl.mini .top{gap:1.5mm}',
   '.lbl.mini .logo{height:6.5mm}',
@@ -372,6 +355,16 @@ var LABEL_CSS = [
   '.lbl.mini .foot svg{height:8mm}',
   '.lbl.mini .meta{font-size:5.2pt;white-space:nowrap}',
   '.lbl.mini .meta .cod{font-size:6.8pt}',
+  '.lbl.mini.promo .prices{gap:1mm}',
+  '.lbl.mini.promo .de{font-size:6.3pt}',
+  '.lbl.mini.promo .por{gap:.5mm}',
+  '.lbl.mini.promo .por .rs{font-size:7.5pt;margin-top:.8mm}',
+  '.lbl.mini.promo .por .val{font-size:25pt}',
+  '.lbl.mini.promo .por .cents{font-size:12.5pt}',
+  '.lbl.mini.promo .tr{gap:.6mm}',
+  '.lbl.mini.promo .tag{font-size:5.2pt;padding:.5mm 1.2mm}',
+  '.lbl.mini.promo .off{font-size:11pt;padding:.6mm 1.2mm}',
+  '.lbl.mini.promo .foot{margin-top:.6mm}',
   '.prec-sheet.termica{width:calc(80mm + 16mm)}',
   '.prec-sheet.termica .grp-h{height:' + (PAPEIS.termica.titulo - 1.5) + 'mm;font-size:12pt;flex-direction:column;align-items:flex-start;justify-content:flex-end;gap:.8mm}',
   '.prec-sheet.termica .lbl{border:none;border-bottom:1px dashed #000;border-radius:0}',
@@ -561,27 +554,25 @@ function renderTabela(){
 }
 
 /* ---------- Passo 3: etiquetas ---------- */
-// Tamanho econômico: com oferta 58 mm (3 por linha), sem oferta 48 mm (4 por linha); altura 32 mm.
-var LARG_OFERTA = 58, LARG_MINI = 48;
-function ehOferta(r){ return r.tipo === 'down' && r.de != null; }
+// Tamanho econômico: todas as etiquetas com 48 × 32 mm (4 por linha, 32 por folha).
+var ECONOMICA = { lw: 48, lh: 32 };
 
 function medidas(){
   var termica = el('precPapel').value === 'termica';
-  var lw, lh, mista = false;
+  var lw, lh, mini = false;
   if(termica){ lw = 72; lh = 32; }
-  else if(el('precSize').value === 'mista'){ lw = LARG_OFERTA; lh = 32; mista = true; }
+  else if(el('precSize').value === 'economica'){ lw = ECONOMICA.lw; lh = ECONOMICA.lh; mini = true; }
   else { var m = el('precSize').value.split('x').map(Number); lw = m[0]; lh = m[1]; }
-  return { termica: termica, papel: termica ? 'termica' : 'a4', lw: lw, lh: lh, mista: mista, lwMini: LARG_MINI,
+  return { termica: termica, papel: termica ? 'termica' : 'a4', lw: lw, lh: lh, mini: mini,
     escala: Math.max(0.6, Math.min(lw / 66, lh / 36, 1.35)) };
 }
 
 function htmlEtiqueta(r, i, comBarras, mini){
-  var promo = ehOferta(r);
-  mini = mini && !promo;
+  var promo = r.tipo === 'down' && r.de != null;
   var partes = r.por.toFixed(2).split('.');
   var off = promo ? Math.round((1 - r.por / r.de) * 100) : 0;
   var barras = comBarras ? codigoBarras(r.ean) : '';
-  return '<div class="lbl ' + (promo ? '' : 'plain') + (mini ? ' mini" style="--lw:' + LARG_MINI + 'mm' : '') + '">' +
+  return '<div class="lbl ' + (promo ? 'promo' : 'plain') + (mini ? ' mini' : '') + '">' +
     '<div class="top"><img class="logo" src="' + LOGO_URL + '" alt="Rede Lucena"><div class="name">' + esc(nomeEtiqueta(r.descricao)) + '</div></div>' +
     '<div class="prices"><div>' + (promo ? '<div class="de">De <s>R$ ' + brl(r.de) + '</s></div>' : '') +
       '<div class="por"><span class="rs">' + (promo ? 'Por R$' : 'R$') + '</span><span class="val">' + Number(partes[0]).toLocaleString('pt-BR') + '</span><span class="cents">,' + partes[1] + '</span></div></div>' +
@@ -600,15 +591,14 @@ function renderEtiquetas(){
   sheet.style.setProperty('--s', md.escala);
   var quais = el('precQuais').value;
   if(quais === 'manuais') linhas = [];
-  function poe(g, r, html){ g.html.push(html); (ehOferta(r) ? g.ofertas : g.normais).push(html); }
   var grupos = [];
   if(quais !== 'lista'){
     var manuais = S.manuais.slice().sort(function(a, b){ return (a.loja || 0) - (b.loja || 0); });
     manuais.forEach(function(r, i){
       var titulo = 'ETIQUETAS MANUAIS · ' + (r.loja ? nomeLoja(r.loja) : 'SEM LOJA');
       var g = grupos[grupos.length - 1];
-      if(!g || g.titulo !== titulo){ g = { titulo: titulo, html: [], ofertas: [], normais: [] }; grupos.push(g); }
-      for(var q = 0; q < r.quantidade; q++) poe(g, r, htmlEtiqueta(r, 'm' + i + '_' + q, comBarras, md.mista));
+      if(!g || g.titulo !== titulo){ g = { titulo: titulo, html: [] }; grupos.push(g); }
+      for(var q = 0; q < r.quantidade; q++) g.html.push(htmlEtiqueta(r, 'm' + i + '_' + q, comBarras, md.mini));
     });
   }
   var LIMITE = 1500;
@@ -616,8 +606,8 @@ function renderEtiquetas(){
   var foraDoLimite = linhas.length - lista.length;
   lista.forEach(function(r, i){
     var g = grupos[grupos.length - 1];
-    if(!g || g.loja !== r.loja){ g = { loja: r.loja, titulo: nomeLoja(r.loja), html: [], ofertas: [], normais: [] }; grupos.push(g); }
-    poe(g, r, htmlEtiqueta(r, i, comBarras, md.mista));
+    if(!g || g.loja !== r.loja){ g = { loja: r.loja, titulo: nomeLoja(r.loja), html: [] }; grupos.push(g); }
+    g.html.push(htmlEtiqueta(r, i, comBarras, md.mini));
   });
   var total = grupos.reduce(function(t, g){ return t + g.html.length; }, 0);
   el('precLblCount').textContent = foraDoLimite > 0
@@ -631,12 +621,7 @@ function renderEtiquetas(){
   }
   el('precEtiquetas').hidden = !S.linhas.length && !S.manuais.length;
   var papel = PAPEIS[md.papel];
-  // No tamanho econômico, cada loja sai com as ofertas primeiro (58 mm) e depois as sem oferta (48 mm).
-  var pag = paginar(grupos.map(function(g){
-    return md.mista && !md.termica
-      ? { titulo: g.titulo, itens: g.ofertas.concat(g.normais), partes: [{ itens: g.ofertas, lw: md.lw }, { itens: g.normais, lw: md.lwMini }] }
-      : { titulo: g.titulo, itens: g.html };
-  }), md.lw, md.lh, md.papel);
+  var pag = paginar(grupos.map(function(g){ return { titulo: g.titulo, itens: g.html }; }), md.lw, md.lh, md.papel);
   var nFolhas = pag.folhas.length;
   sheet.style.setProperty('--fw', pag.largura + 'mm');
   sheet.style.setProperty('--fh', pag.altura + 'mm');
@@ -651,11 +636,11 @@ function renderEtiquetas(){
     return '<div class="folha">' + f.blocos.map(function(b){
       return '<section class="grp"><h3 class="grp-h"><b class="grp-t">' + esc(b.titulo) + '</b><span>' + (b.continua ? 'continuação · ' : '') +
         b.total + ' etiqueta' + (b.total > 1 ? 's' : '') + '</span></h3>' +
-        b.partes.map(function(pt){
-          return '<div class="grid" style="grid-template-columns:repeat(' + pt.colunas + ',' + pt.lw + 'mm)">' + pt.itens.join('') + '</div>';
-        }).join('') + '</section>';
+        '<div class="grid" style="grid-template-columns:repeat(' + pag.colunas + ',' + md.lw + 'mm)">' + b.itens.join('') + '</div></section>';
     }).join('') + '<div class="folha-n">' + esc(dt.data) + '<span class="sep">·</span>' + (n + 1) + ' / ' + nFolhas + '</div></div>';
   }).join('') : '<div class="empty">Nenhuma etiqueta selecionada.</div>';
+  ajustarNomes(sheet);
+  if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ ajustarNomes(sheet); });
   if(comBarras && window.JsBarcode){
     sheet.querySelectorAll('svg[data-code]').forEach(function(s){
       var c = s.dataset.code;
@@ -664,6 +649,16 @@ function renderEtiquetas(){
     });
   }
   el('btnPrecPrint').disabled = !grupos.length;
+}
+
+// Na etiqueta de 48 mm, o nome que não cabe em 2 linhas diminui a letra aos poucos (até 5,4 pt),
+// para não cortar o fim, que costuma ser o tamanho do produto (80G, 500ML).
+function ajustarNomes(sheet){
+  sheet.querySelectorAll('.lbl.mini .name').forEach(function(n){
+    n.style.fontSize = '';
+    var t = 7;
+    while(n.scrollHeight > n.clientHeight + 1 && t > 5.4){ t -= 0.3; n.style.fontSize = t.toFixed(1) + 'pt'; }
+  });
 }
 
 /* ---------- Impressão e arquivos ---------- */
