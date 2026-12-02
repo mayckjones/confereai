@@ -138,3 +138,7 @@
 .tool-precificacao .prec-sheet{ background:var(--gray-100); border-radius:var(--radius); box-shadow:var(--shadow); overflow-x:auto; padding:12mm 10mm; gap:18mm; }
 .tool-precificacao .prec-sheet .folha{ margin-inline:auto; box-shadow:0 0 0 var(--fm) #fff, 0 0 0 calc(var(--fm) + 1px) var(--gray-200), 0 10px 24px var(--fm) rgba(13, 27, 48, .08); }
 .tool-precificacao .prec-sheet .empty{ color:var(--gray-500); }
+
+/* Cartazes de fralda: na tela aparecem reduzidos, um embaixo do outro (na impressão saem em tamanho real). */
+.tool-precificacao .prec-sheet.cartazes{ display:flex; flex-direction:column; align-items:center; gap:14px; }
+.tool-precificacao .prec-sheet.cartazes .cz-folha{ zoom:.5; box-shadow:0 0 0 2px var(--gray-200), 0 10px 24px rgba(13, 27, 48, .08); }

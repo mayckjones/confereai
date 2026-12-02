@@ -10,7 +10,7 @@ function loadEngine(){
   const context = vm.createContext({ window: {}, console });
   const source = fs.readFileSync(path.join(root, 'ferramentas/precificacao/precificacao.js'), 'utf8');
   const engine = source.slice(0, source.indexOf('/* ======================== INTERFACE'));
-  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
+  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, ehFralda, nomeCartaz, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
   return context.window.__tool_init_precificacao();
 }
 module.exports = { loadEngine };
@@ -207,6 +207,21 @@ test('folhas: a loja seguinte só começa na mesma folha se couber pelo menos um
   assert.deepEqual(simples(junta.folhas[1].blocos.map(b => [b.titulo, b.itens.length, b.continua])), [['B', 2, true]]);
   const separa = e.paginar([{ titulo: 'A', itens: itens(21, 'a') }, { titulo: 'B', itens: itens(3, 'b') }], 63.5, 32, 'a4');
   assert.deepEqual(simples(separa.folhas.map(f => f.blocos.map(b => b.titulo))), [['A'], ['B']], 'com 7 linhas de A não cabe o nome de B e mais uma linha');
+});
+
+test('fraldas: reconhece pelo nome e escreve o nome por extenso no cartaz', () => {
+  assert.equal(e.ehFralda('FRA BIGFRAL MOVIMENT G/XG 16UN'), true);
+  assert.equal(e.ehFralda('FRA CREMER SHORTINHO HIPER XXG36'), true);
+  assert.equal(e.ehFralda('ABS BIGFRAL PLUS REGULAR 20UN'), true);
+  assert.equal(e.ehFralda('*FRA HUGGIES ROUP HIPZINHA G 46UN'), true);
+  assert.equal(e.ehFralda('FRALDA DE PANO'), false, 'só a abreviação FRA do Infarma');
+  assert.equal(e.ehFralda('ABS INTIMUS NOT SUAVE ABAS 16UN'), false);
+  assert.equal(e.ehFralda('INFRALAX 15DRG'), false);
+  assert.equal(e.ehFralda('ALGODAO CREMER BOLA 50G'), false);
+  assert.equal(e.nomeCartaz('FRA BIGFRAL MOVIMENT G/XG 16UN'), 'FRALDA BIGFRAL MOVIMENT G/XG 16 UNIDADES');
+  assert.equal(e.nomeCartaz('ABS BIGFRAL PLUS REGULAR 20UN'), 'ABSORVENTE BIGFRAL PLUS REGULAR 20 UNIDADES');
+  assert.equal(e.nomeCartaz('FRA HUGGIES ROUP HIPZINHA XG42UN'), 'FRALDA HUGGIES ROUPINHA HIPZINHA XG 42 UNIDADES');
+  assert.equal(e.nomeCartaz('FRA BABYSEC SHORT HIPER G 48'), 'FRALDA BABYSEC SHORT HIPER G 48');
 });
 
 test('data: reconhece datas em vários formatos e ignora datas impossíveis', () => {

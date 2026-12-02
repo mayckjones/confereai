@@ -57,6 +57,16 @@ function codigoBarras(ean){
 // Nome que sai na etiqueta: sem o "*" do início e sem o "( P )" do fim.
 function nomeEtiqueta(desc){ return String(desc || '').replace(/^\*+/, '').replace(/\(\s*P\s*\)\s*$/, '').trim(); }
 
+// Fraldas (descrição começando com "FRA") e o absorvente geriátrico Bigfral ficam no alto da
+// prateleira e ganham cartaz A4 deitado.
+function ehFralda(desc){ var d = nomeEtiqueta(desc).toUpperCase(); return /^FRA\b/.test(d) || /\bBIGFRAL\b/.test(d); }
+// Nome por extenso para o cartaz: "FRA BIGFRAL MOVIMENT G/XG 16UN" → "FRALDA BIGFRAL MOVIMENT G/XG 16 UNIDADES".
+function nomeCartaz(desc){
+  return nomeEtiqueta(desc).toUpperCase().replace(/\s+/g, ' ')
+    .replace(/^FRA\b/, 'FRALDA').replace(/^ABS\b/, 'ABSORVENTE').replace(/\bROUP\b/, 'ROUPINHA')
+    .replace(/([A-Z])(\d+)\s*UN$/, '$1 $2UN').replace(/(\d+)\s*UN$/, '$1 UNIDADES');
+}
+
 /* ---------- Base (CSV gerado por esta ferramenta) ---------- */
 function lerBaseCsv(texto){
   var linhas = String(texto).replace(/^﻿/, '').split(/\r?\n/);
@@ -303,7 +313,7 @@ function paginar(grupos, lw, lh, papel){
 /* ======================== INTERFACE ======================== */
 
 var LOGO_URL = 'ferramentas/precificacao/logo_etiqueta.png';
-var FONTES_URL = 'https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap';
+var FONTES_URL = 'https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@500;700&family=JetBrains+Mono:wght@400;600&family=Poppins:wght@600;800;900&display=swap';
 var JSBARCODE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js';
 
 // Visual das etiquetas: usado na prévia e na janela de impressão.
@@ -386,10 +396,37 @@ function dataAtual(){
 }
 function dataBr(iso){ var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || ''); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; }
 
+// Cartaz de fralda (modelo "Diagonal"): uma folha A4 deitada por produto.
+var CARTAZ_CSS = [
+  '.cz-folha{width:297mm;height:210mm;padding:6mm;background:#fff;position:relative;overflow:hidden;break-after:page;font-family:Poppins,Arial,sans-serif;color:#141414;-webkit-print-color-adjust:exact;print-color-adjust:exact}',
+  '.cz-folha:last-child{break-after:auto}',
+  '.cz{position:relative;width:100%;height:100%;border-radius:9mm;overflow:hidden;background:#FFD400}',
+  '.cz-verm{position:absolute;inset:0;background:linear-gradient(160deg,#dc1a36,#a50c23);clip-path:polygon(0 0,50% 0,38% 100%,0 100%)}',
+  '.cz-friso{position:absolute;inset:0;background:#fff;clip-path:polygon(50% 0,52% 0,40% 100%,38% 100%)}',
+  '.cz-esq{position:absolute;left:12mm;top:16mm;width:114mm;color:#fff}',
+  '.cz-logo{display:block;width:54mm;height:auto;filter:drop-shadow(0 0 .8mm #fff) drop-shadow(0 .7mm 1.1mm rgba(0,0,0,.3))}',
+  '.cz-kicker{font:800 16pt/1 Poppins,Arial,sans-serif;letter-spacing:.24em;text-transform:uppercase;color:#FFD400;margin:6mm 0 3.5mm}',
+  '.cz-nome{font:900 36pt/1.02 Poppins,Arial,sans-serif;text-transform:uppercase;max-height:90mm;overflow:hidden}',
+  '.cz-dir{position:absolute;left:139mm;top:34mm;right:6mm}',
+  '.cz.normal .cz-dir{top:52mm}',
+  '.cz-de{display:inline-block;background:#141414;color:#fff;font:600 26pt/1 Poppins,Arial,sans-serif;padding:3mm 6mm;border-radius:3mm}',
+  '.cz-de s{text-decoration-thickness:3px}',
+  '.cz-por{font:900 25pt/1 Poppins,Arial,sans-serif;text-transform:uppercase;margin:5mm 0 2mm;letter-spacing:.04em}',
+  '.cz-preco{display:flex;align-items:flex-start;font-family:Poppins,Arial,sans-serif;font-weight:900;line-height:.78;letter-spacing:-.03em}',
+  '.cz-preco .rs{font-size:46pt;margin:9mm 2mm 0 0}',
+  '.cz-preco .val{font-size:184pt}',
+  '.cz-preco .cents{font-size:72pt;margin:8mm 0 0 1.5mm}',
+  '.cz-preco.longo .val{font-size:140pt}',
+  '.cz-preco.longo .cents{font-size:56pt}',
+  '.cz-off{position:absolute;right:12mm;bottom:12mm;width:56mm;height:56mm;border-radius:50%;background:#C8102E;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font:900 40pt/.9 Poppins,Arial,sans-serif;transform:rotate(-9deg);box-shadow:0 0 0 1.8mm #FFD400,0 0 0 2.4mm #C8102E}',
+  '.cz-off small{font:800 12pt/1 Poppins,Arial,sans-serif;letter-spacing:.16em;margin-top:2mm}',
+  '.cz-rod{position:absolute;left:12mm;bottom:9mm;width:100mm;color:#fff;opacity:.9;font:600 11pt/1.25 Poppins,Arial,sans-serif}'
+].join('\n');
+
 /* ---------- Recursos externos (fonte da etiqueta e código de barras) ---------- */
 var estiloEtiqueta = document.createElement('style');
 estiloEtiqueta.id = 'precLabelCss';
-estiloEtiqueta.textContent = LABEL_CSS;
+estiloEtiqueta.textContent = LABEL_CSS + '\n' + CARTAZ_CSS;
 document.head.appendChild(estiloEtiqueta);
 var linkFontes = document.createElement('link');
 linkFontes.rel = 'stylesheet'; linkFontes.href = FONTES_URL; linkFontes.id = 'precFontes';
@@ -581,6 +618,48 @@ function htmlEtiqueta(r, i, comBarras, mini){
       '<div class="meta">' + (r.codigo ? '<span class="cod">Cód. ' + esc(r.codigo) + '</span><br>' : '') + esc(r.ean || '') + '</div></div></div>';
 }
 
+function htmlCartaz(r){
+  var promo = r.tipo === 'down' && r.de != null;
+  var partes = r.por.toFixed(2).split('.'), reais = Number(partes[0]).toLocaleString('pt-BR');
+  var off = promo ? Math.round((1 - r.por / r.de) * 100) : 0;
+  return '<div class="cz-folha"><div class="cz ' + (promo ? 'promo' : 'normal') + '"><div class="cz-verm"></div><div class="cz-friso"></div>' +
+    '<div class="cz-esq"><img class="cz-logo" src="' + LOGO_URL + '" alt="Rede Lucena"><div class="cz-kicker">' + (promo ? 'Oferta especial' : 'Confira') + '</div>' +
+      '<div class="cz-nome">' + esc(nomeCartaz(r.descricao)) + '</div></div>' +
+    '<div class="cz-dir">' + (promo ? '<div class="cz-de">De <s>R$ ' + brl(r.de) + '</s></div>' : '') + '<div class="cz-por">Por apenas</div>' +
+      '<div class="cz-preco' + (reais.length > 2 ? ' longo' : '') + '"><span class="rs">R$</span><span class="val">' + reais + '</span><span class="cents">,' + partes[1] + '</span></div></div>' +
+    (promo && off >= 1 ? '<div class="cz-off">-' + off + '%<small>DESCONTO</small></div>' : '') +
+    '<div class="cz-rod">' + (r.loja ? esc(nomeLoja(r.loja)) + ' · ' : '') + (promo ? 'Oferta válida enquanto durarem os estoques' : 'Rede Lucena') + '</div>' +
+  '</div></div>';
+}
+
+// Cartazes de fralda: um por produto da lista (com os filtros da tela) e das etiquetas manuais.
+function renderCartazes(linhas, sheet){
+  var itens = [];
+  S.manuais.forEach(function(r){ if(ehFralda(r.descricao)) for(var q = 0; q < r.quantidade; q++) itens.push(r); });
+  linhas.slice().sort(function(a, b){ return a.loja - b.loja || a.descricao.localeCompare(b.descricao); })
+    .forEach(function(r){ if(ehFralda(r.descricao)) itens.push(r); });
+  el('precLblCount').textContent = itens.length.toLocaleString('pt-BR');
+  el('precLimite').hidden = true;
+  el('precEtiquetas').hidden = !S.linhas.length && !S.manuais.length;
+  el('precFolhas').hidden = !itens.length;
+  el('precFolhas').textContent = itens.length.toLocaleString('pt-BR') + (itens.length > 1 ? ' folhas' : ' folha') + ' A4 deitada' + (itens.length > 1 ? 's' : '');
+  sheet.innerHTML = itens.length ? itens.map(htmlCartaz).join('')
+    : '<div class="empty">Nenhuma fralda na lista. Confira os filtros (Mostrar, Classificação e loja) ou faça uma etiqueta manual.</div>';
+  ajustarCartazes(sheet);
+  if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ ajustarCartazes(sheet); });
+  el('btnPrecPrint').disabled = !itens.length;
+}
+
+// Nome comprido no cartaz diminui a letra até caber (de 36 até 22 pt).
+function ajustarCartazes(sheet){
+  sheet.querySelectorAll('.cz-nome').forEach(function(n){
+    n.style.fontSize = '';
+    var t = 36, limite = parseFloat(getComputedStyle(n).maxHeight) || 0;
+    if(!limite) return; // fora da tela (seção escondida): ajusta de novo quando as fontes carregarem
+    while(n.scrollHeight > limite + 1 && t > 22){ t -= 1; n.style.fontSize = t + 'pt'; }
+  });
+}
+
 function renderEtiquetas(){
   var linhas = filtrar(S.linhas, filtrosAtuais()).filter(function(r){ return !S.fora.has(chave(r.loja, r.codigo)); });
   var md = medidas(), sheet = el('precSheet'), comBarras = el('precBarcode').checked;
@@ -590,6 +669,8 @@ function renderEtiquetas(){
   sheet.style.setProperty('--lh', md.lh + 'mm');
   sheet.style.setProperty('--s', md.escala);
   var quais = el('precQuais').value;
+  sheet.classList.toggle('cartazes', quais === 'fraldas');
+  if(quais === 'fraldas'){ renderCartazes(linhas, sheet); return; }
   if(quais === 'manuais') linhas = [];
   var grupos = [];
   if(quais !== 'lista'){
@@ -665,7 +746,8 @@ function ajustarNomes(sheet){
 function imprimir(){
   renderEtiquetas(); // confere a data na hora de imprimir (a tela pode ter ficado aberta de um dia para o outro)
   var md = medidas(), sheet = el('precSheet'), papel = PAPEIS[md.papel];
-  var pagina = '@page{size:' + papel.css + ';margin:' + papel.margem + 'mm}';
+  var cartazes = sheet.classList.contains('cartazes');
+  var pagina = cartazes ? '@page{size:A4 landscape;margin:0}' : '@page{size:' + papel.css + ';margin:' + papel.margem + 'mm}';
   var absoluto = location.href.split('#')[0].replace(/[^/]*$/, '') + LOGO_URL;
   var html = sheet.outerHTML.split('src="' + LOGO_URL + '"').join('src="' + (logoDados || absoluto) + '"');
   // Imprime pela própria tela: a folha vai para um quadro invisível, sem abrir outra guia.
@@ -678,8 +760,8 @@ function imprimir(){
   document.body.appendChild(quadro);
   var doc = quadro.contentWindow.document;
   doc.open();
-  doc.write('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Etiquetas ' + esc(dataAtual().data) + '</title>' +
-    '<link rel="stylesheet" href="' + FONTES_URL + '"><style>' + LABEL_CSS + '\nbody{margin:0;background:#fff}\n' + pagina +
+  doc.write('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>' + (cartazes ? 'Cartazes de fralda ' : 'Etiquetas ') + esc(dataAtual().data) + '</title>' +
+    '<link rel="stylesheet" href="' + FONTES_URL + '"><style>' + LABEL_CSS + '\n' + CARTAZ_CSS + '\nbody{margin:0;background:#fff}\n' + pagina +
     '\n@media print{*{-webkit-print-color-adjust:exact;print-color-adjust:exact}.prec-sheet{padding:0;display:block}.prec-sheet.termica{width:auto}.folha{break-after:page}.folha:last-child{break-after:auto}}</style></head><body>' +
     html + '</body></html>');
   doc.close();
