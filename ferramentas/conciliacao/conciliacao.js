@@ -1064,6 +1064,232 @@ function reconcileStores(caixa, cieloTx, launchLines){
 }
 
 /* =========================================================================
+   ERROS OPERACIONAIS (relatório diário por loja e por caixa/turno)
+   Usa só o que a conferência por venda já apontou; não cria regra nova.
+   Erro: venda com vínculo seguro na Cielo em que o caixa lançou a bandeira, o
+   débito/crédito ou as parcelas diferente do que o cliente pagou, ou escolheu
+   o cartão de outra faixa de parcelas. Pendência de valor: venda sem par na
+   Cielo, com valor diferente, ou venda na Cielo sem venda no sistema. Ela não
+   é erro confirmado; precisa conferir o comprovante.
+   ========================================================================= */
+var ERROS_OPERACIONAIS = {
+  bandeira: { titulo: 'Troca de bandeira', curto: 'troca de bandeira',
+    explica: 'O cliente pagou com uma bandeira (ex.: Elo) e o caixa lançou outra no sistema (ex.: Mastercard).' },
+  modalidade: { titulo: 'Troca de débito/crédito', curto: 'troca de débito/crédito',
+    explica: 'O cliente pagou no débito e o caixa lançou crédito, ou o contrário. A taxa e o prazo de recebimento mudam.' },
+  parcelas: { titulo: 'Troca de parcelas', curto: 'troca de parcelas',
+    explica: 'A Cielo mostra um número de parcelas (ex.: 2x) e o caixa lançou outro no sistema (ex.: 1x).' },
+  cartao: { titulo: 'Cartão de parcelas errado', curto: 'cartão de parcelas errado',
+    explica: 'O caixa informou as parcelas certas, mas escolheu o cartão cadastrado para outra faixa (ex.: venda em 2x no cartão "1X").' }
+};
+var PENDENCIAS_VALOR = {
+  ausente: { titulo: 'Venda sem correspondência na Cielo', curto: 'venda sem correspondência na Cielo',
+    explica: 'A venda está no sistema como cartão, mas não foi achada na Cielo com segurança. Pode ser outra forma de pagamento, venda cancelada ou cartão passado em outra máquina.' },
+  valor: { titulo: 'Valor diferente da Cielo', curto: 'venda com valor diferente da Cielo',
+    explica: 'A venda foi achada na Cielo, mas com outro valor. Pode ser valor digitado errado no sistema ou na maquininha.' },
+  sobra: { titulo: 'Venda na Cielo sem venda no sistema', curto: 'venda na Cielo sem venda no sistema',
+    explica: 'Passou na maquininha, mas não há venda de cartão correspondente no sistema. Não dá para saber o caixa: fica no total da loja.' }
+};
+
+function minusculaInicial(t){ return t.charAt(0).toLowerCase() + t.slice(1); }
+function modalNome(m){ return (MODAL_LABEL[m] || 'não identificado').toLowerCase(); }
+
+// Erros de uma linha da conferência por venda (só vendas com vínculo seguro, como na tela).
+function errosDaVenda(row){
+  var l = row.launch, b = row.bank, out = [];
+  if(!row.sale || !l) return out;
+  if(row.brand) out.push({ tipo: 'bandeira', detalhe: 'cartão ' + b.bandeira + ' lançado como ' + l.bandeira });
+  if(row.mode) out.push({ tipo: 'modalidade', detalhe: modalNome(b.modalidade) + ' lançado como ' + modalNome(l.modalidade) });
+  if(row.installments) out.push({ tipo: 'parcelas', detalhe: 'venda em ' + b.parcelas + 'x lançada como ' + l.parcelas + 'x' });
+  if(l.faixaParcelas && !l.faixaParcelas.includes(l.parcelas)){
+    out.push({ tipo: 'cartao', detalhe: 'venda em ' + l.parcelas + 'x no cartão ' + l.descricao.replace(/^\d+\s*-\s*/, '') + ' (cadastrado para ' + l.faixaParcelas.map(function(n){ return n + 'x'; }).join(' ou ') + ')' });
+  }
+  return out;
+}
+
+function lancadoTexto(l){ return l ? [l.bandeira || 'bandeira ?', MODAL_LABEL[l.modalidade] || '?', (l.parcelas || '?') + 'x', l.descricao.replace(/^\d+\s*-\s*/, '')].join(' · ') : ''; }
+function cieloTexto(b){ return b ? [b.bandeira || 'bandeira ?', MODAL_LABEL[b.modalidade] || '?', (b.parcelas || '?') + 'x'].join(' · ') : ''; }
+
+// views: resultado de reconcileStores; semCielo: lojas sem Cielo; corrigida(row): venda já marcada como corrigida.
+function relatorioErrosOperacionais(views, semCielo, corrigida){
+  corrigida = corrigida || function(){ return false; };
+  function zerado(){ return { lancamentos: 0, erros: 0, valor: 0, porTipo: { bandeira: 0, modalidade: 0, parcelas: 0, cartao: 0 }, pendencias: 0, valorPendencias: 0 }; }
+  function somar(t, venda){
+    t.lancamentos++; t.erros += venda.erros.length; t.valor += cents(venda.valor);
+    venda.erros.forEach(function(e){ t.porTipo[e.tipo]++; });
+  }
+  function somarPendencia(t, p){ t.pendencias++; t.valorPendencias += cents(p.valorSistema != null ? p.valorSistema : p.valorCielo); }
+  var lojas = views.map(function(v){
+    var audit = v.cardAudit, caixas = new Map();
+    var loja = { loja: v.loja, nome: v.nome, datas: uniqueSorted(v.caixa.map(function(s){ return s.data; }).filter(Boolean)).map(formatDateBR),
+      conferida: !!audit && !audit.blocked, motivo: '', caixas: [], pendenciasLoja: [], totais: zerado() };
+    if(!audit) loja.motivo = 'Sem o relatório de Lançamentos de Cartão: bandeira, débito/crédito e parcelas não foram conferidos.';
+    else if(audit.blocked) loja.motivo = 'Os Lançamentos de Cartão enviados são de outro dia ou de outra loja: bandeira, débito/crédito e parcelas não foram conferidos.';
+    function caixaDe(tx){
+      var ct = String(tx.caixaTurno || '').split('/');
+      var chave = tx.caixaTurno || '';
+      if(!caixas.has(chave)) caixas.set(chave, { caixa: ct[0] || '', turno: ct[1] || '', vendedores: [], vendas: [], pendencias: [], totais: zerado() });
+      var c = caixas.get(chave);
+      if(tx.codigoVendedor && c.vendedores.indexOf(tx.codigoVendedor) < 0) c.vendedores.push(tx.codigoVendedor);
+      return c;
+    }
+    if(loja.conferida){
+      audit.rows.forEach(function(row){
+        var erros = errosDaVenda(row);
+        if(!erros.length) return;
+        var s = row.sale, c = caixaDe(s);
+        var venda = { data: s.data, hora: s.hora || '', registro: s.registro || '', vendedor: s.codigoVendedor || '', valor: s.valor,
+          lancado: lancadoTexto(row.launch), cielo: cieloTexto(row.bank), erros: erros, corrigida: !!corrigida(row) };
+        c.vendas.push(venda); somar(c.totais, venda); somar(loja.totais, venda);
+      });
+    }
+    var pend = [];
+    v.pairs.ausentes.filter(function(s){ return !(v.pairs.posSemCielo && v.pairs.posSemCielo.has(s)); }).forEach(function(s){ pend.push({ tipo: 'ausente', venda: s, valorSistema: s.valor, valorCielo: null }); });
+    v.pairs.divergValor.filter(function(p){ return p.caixa.loja === v.loja; }).forEach(function(p){ pend.push({ tipo: 'valor', venda: p.caixa, valorSistema: p.caixa.valor, valorCielo: p.banco.valor, horaCielo: p.banco.hora || '' }); });
+    pend.forEach(function(p){
+      var s = p.venda, c = caixaDe(s);
+      var item = { tipo: p.tipo, data: s.data, hora: s.hora || '', registro: s.registro || s.documento || '', vendedor: s.codigoVendedor || '', valorSistema: p.valorSistema, valorCielo: p.valorCielo };
+      c.pendencias.push(item); somarPendencia(c.totais, item); somarPendencia(loja.totais, item);
+    });
+    v.pairs.sobras.forEach(function(b){
+      var item = { tipo: 'sobra', data: b.data, hora: b.hora || '', registro: b.nsu || '', vendedor: '', valorSistema: null, valorCielo: b.valor, cielo: cieloTexto(b) };
+      loja.pendenciasLoja.push(item); somarPendencia(loja.totais, item);
+    });
+    loja.caixas = Array.from(caixas.values()).sort(function(a, b){
+      return (a.caixa ? 0 : 1) - (b.caixa ? 0 : 1) || Number(a.caixa) - Number(b.caixa) || Number(a.turno) - Number(b.turno);
+    });
+    loja.caixas.forEach(function(c){
+      c.vendedores.sort(function(a, b){ return Number(a) - Number(b); });
+      c.vendas.sort(function(a, b){ return (a.data + a.hora).localeCompare(b.data + b.hora); });
+      c.pendencias.sort(function(a, b){ return (a.data + a.hora).localeCompare(b.data + b.hora); });
+    });
+    return loja;
+  });
+  (semCielo || []).forEach(function(s){
+    lojas.push({ loja: s.loja, nome: s.nome, datas: [], conferida: false, motivo: s.motivo + ': não conferida.', caixas: [], pendenciasLoja: [], totais: zerado() });
+  });
+  var totais = zerado();
+  lojas.forEach(function(l){
+    ['lancamentos', 'erros', 'valor', 'pendencias', 'valorPendencias'].forEach(function(k){ totais[k] += l.totais[k]; });
+    Object.keys(totais.porTipo).forEach(function(k){ totais.porTipo[k] += l.totais.porTipo[k]; });
+  });
+  var datas = uniqueSorted([].concat.apply([], lojas.map(function(l){ return l.datas; })).map(parseDateAny));
+  return { lojas: lojas, totais: totais, datas: datas.map(formatDateBR) };
+}
+
+function reaisTexto(centavos){ return fmtBRL(centavos / 100).replace(/ /g, ' '); }
+function plural(n, um, varios){ return n + ' ' + (n === 1 ? um : varios); }
+function listaE(itens){ return itens.join(', ').replace(/, ([^,]*)$/, ' e $1'); }
+
+// Linhas de "N × troca de ..." com o detalhe de cada caso, na ordem dos tipos.
+function linhasPorTipo(vendas){
+  var out = [];
+  Object.keys(ERROS_OPERACIONAIS).forEach(function(tipo){
+    var detalhes = [];
+    vendas.forEach(function(v){ v.erros.forEach(function(e){ if(e.tipo === tipo) detalhes.push(e.detalhe); }); });
+    if(!detalhes.length) return;
+    var cont = {};
+    detalhes.forEach(function(d){ cont[d] = (cont[d] || 0) + 1; });
+    var partes = Object.keys(cont).map(function(d){ return Object.keys(cont).length > 1 ? cont[d] + ' × ' + d : d; });
+    out.push(detalhes.length + ' × ' + ERROS_OPERACIONAIS[tipo].curto + ' (' + partes.join('; ') + ')');
+  });
+  return out;
+}
+
+function linhasPendencias(lista){
+  var out = [];
+  Object.keys(PENDENCIAS_VALOR).forEach(function(tipo){
+    var itens = lista.filter(function(p){ return p.tipo === tipo; });
+    if(!itens.length) return;
+    var soma = itens.reduce(function(s, p){ return s + cents(p.valorSistema != null ? p.valorSistema : p.valorCielo); }, 0);
+    var nome = PENDENCIAS_VALOR[tipo].curto;
+    out.push(itens.length + ' ' + (itens.length > 1 ? nome.replace(/^venda/, 'vendas') : nome) + ' · ' + reaisTexto(soma) + ' (pendente, conferir)');
+  });
+  return out;
+}
+
+function tituloCaixa(c){
+  var nome = c.caixa ? 'CAIXA ' + c.caixa + ' – TURNO ' + (c.turno || '?') : 'CAIXA NÃO IDENTIFICADO';
+  return nome + (c.vendedores.length ? ' (' + (c.vendedores.length > 1 ? 'Vendedores ' : 'Vendedor ') + listaE(c.vendedores) + ')' : '');
+}
+
+// Texto pronto para colar no relatório diário (mesma ordem e linguagem da tela).
+function textoErrosOperacionais(rel){
+  var L = ['ERROS OPERACIONAIS DE CARTÃO' + (rel.datas.length ? ' – ' + rel.datas.join(', ') : ''), ''];
+  rel.lojas.forEach(function(loja){
+    L.push(loja.nome.toUpperCase() + (loja.datas.length ? ' – ' + loja.datas.join(', ') : ''));
+    if(!loja.conferida){ L.push(loja.motivo); L.push(''); return; }
+    if(!loja.caixas.length && !loja.pendenciasLoja.length){ L.push('Nenhum erro de cartão encontrado.'); L.push(''); return; }
+    loja.caixas.forEach(function(c){
+      L.push(tituloCaixa(c));
+      if(c.vendas.length){
+        L.push('• ' + plural(c.totais.lancamentos, 'lançamento de cartão com erro', 'lançamentos de cartão com erro') + ' · ' + reaisTexto(c.totais.valor));
+        L.push('• ' + plural(c.totais.erros, 'erro', 'erros') + ':');
+        linhasPorTipo(c.vendas).forEach(function(t){ L.push('   – ' + t); });
+      } else L.push('• Nenhum erro de cartão');
+      linhasPendencias(c.pendencias).forEach(function(t){ L.push('• ⚠ ' + t); });
+      L.push('');
+    });
+    var t = loja.totais;
+    L.push('TOTAL DA ' + loja.nome.toUpperCase() + ': ' + (t.lancamentos ? plural(t.lancamentos, 'lançamento com erro', 'lançamentos com erro') + ' · ' + plural(t.erros, 'erro', 'erros') + ' · ' + reaisTexto(t.valor) : 'nenhum erro de cartão'));
+    linhasPendencias(loja.pendenciasLoja).forEach(function(x){ L.push('⚠ Mais ' + x); });
+    L.push('');
+  });
+  var g = rel.totais;
+  L.push('TOTAL DAS LOJAS: ' + plural(g.lancamentos, 'lançamento com erro', 'lançamentos com erro') + ' · ' + plural(g.erros, 'erro', 'erros') + ' · ' + reaisTexto(g.valor)
+    + (g.pendencias ? ' · ' + plural(g.pendencias, 'pendência de valor', 'pendências de valor') + ' (' + reaisTexto(g.valorPendencias) + ')' : ''));
+  return L.join('\n');
+}
+
+// Abas do Excel do relatório diário: [{ nome, linhas, colunas }].
+function planilhasErrosOperacionais(rel){
+  function r(c){ return Math.round(c) / 100; }
+  var tipos = Object.keys(ERROS_OPERACIONAIS);
+  var resumo = [['Loja', 'Data', 'Caixa', 'Turno', 'Vendedores', 'Lançamentos com erro', 'Total de erros'].concat(tipos.map(function(k){ return ERROS_OPERACIONAIS[k].titulo; }), ['Valor dos lançamentos com erro (R$)', 'Pendências de valor', 'Valor das pendências (R$)', 'Observação'])];
+  function linhaResumo(loja, caixa, turno, vend, t, obs){
+    return [loja.nome, loja.datas.join(', '), caixa, turno, vend, t.lancamentos, t.erros].concat(tipos.map(function(k){ return t.porTipo[k]; }), [r(t.valor), t.pendencias, r(t.valorPendencias), obs || '']);
+  }
+  var porVenda = [['Loja', 'Data', 'Hora', 'Caixa', 'Turno', 'Vendedor', 'Registro', 'Valor da venda (R$)', 'Erro', 'O que aconteceu', 'Lançado no sistema', 'Na Cielo', 'Corrigida no sistema']];
+  var pendencias = [['Loja', 'Data', 'Hora', 'Caixa', 'Turno', 'Vendedor', 'Registro / NSU', 'Pendência', 'Valor no sistema (R$)', 'Valor na Cielo (R$)', 'O que conferir']];
+  rel.lojas.forEach(function(loja){
+    if(!loja.conferida){ resumo.push(linhaResumo(loja, '', '', '', loja.totais, loja.motivo)); return; }
+    loja.caixas.forEach(function(c){
+      resumo.push(linhaResumo(loja, c.caixa || '?', c.turno || '?', c.vendedores.join(', '), c.totais));
+      c.vendas.forEach(function(v){
+        v.erros.forEach(function(e){
+          porVenda.push([loja.nome, formatDateBR(v.data), v.hora, c.caixa, c.turno, v.vendedor, v.registro, v.valor, ERROS_OPERACIONAIS[e.tipo].titulo, e.detalhe.charAt(0).toUpperCase() + e.detalhe.slice(1), v.lancado, v.cielo, v.corrigida ? 'Sim' : 'Não']);
+        });
+      });
+      c.pendencias.forEach(function(p){
+        pendencias.push([loja.nome, formatDateBR(p.data), p.hora, c.caixa, c.turno, p.vendedor, p.registro, PENDENCIAS_VALOR[p.tipo].titulo, p.valorSistema == null ? '' : p.valorSistema, p.valorCielo == null ? '' : p.valorCielo, PENDENCIAS_VALOR[p.tipo].explica]);
+      });
+    });
+    loja.pendenciasLoja.forEach(function(p){
+      pendencias.push([loja.nome, p.data ? formatDateBR(p.data) : '', p.hora, '', '', '', p.registro, PENDENCIAS_VALOR[p.tipo].titulo, '', p.valorCielo, PENDENCIAS_VALOR[p.tipo].explica + (p.cielo ? ' Cielo: ' + p.cielo + '.' : '')]);
+    });
+    var t = loja.totais;
+    resumo.push(linhaResumo(loja, 'TOTAL', '', '', t, loja.pendenciasLoja.length ? plural(loja.pendenciasLoja.length, 'venda', 'vendas') + ' na Cielo sem venda no sistema, sem caixa definido' : ''));
+  });
+  var g = rel.totais;
+  resumo.push(['TOTAL DAS LOJAS', rel.datas.join(', '), '', '', '', g.lancamentos, g.erros].concat(tipos.map(function(k){ return g.porTipo[k]; }), [r(g.valor), g.pendencias, r(g.valorPendencias), '']));
+  var como = [['Termo', 'O que significa']];
+  tipos.forEach(function(k){ como.push([ERROS_OPERACIONAIS[k].titulo, ERROS_OPERACIONAIS[k].explica]); });
+  Object.keys(PENDENCIAS_VALOR).forEach(function(k){ como.push([PENDENCIAS_VALOR[k].titulo + ' (pendência)', PENDENCIAS_VALOR[k].explica]); });
+  como.push(['Lançamento com erro', 'Uma venda de cartão em que o caixa lançou pelo menos um dado errado. Uma mesma venda pode ter mais de um erro (ex.: bandeira e débito/crédito).']);
+  como.push(['Valor dos lançamentos com erro', 'Soma do valor das vendas com erro. O valor da venda está certo; o que está errado é o cartão lançado.']);
+  como.push(['Caixa e turno', 'Vêm da coluna Cx/Tu da Relação de Vendas (ex.: 3/1 = caixa 3, turno 1). Vendedor = código do vendedor na mesma linha.']);
+  como.push(['Quando conta como erro', 'Só quando a venda foi ligada à Cielo com segurança (mesmo valor e horário próximo, ou POS no tempo da entrega). Sem esse vínculo, a venda aparece como pendência, não como erro.']);
+  como.push(['O que fica de fora', 'Apontamentos do relatório ou do cadastro, como linha repetida nos Lançamentos, registro repetido na Relação ou venda sem lançamento interno. Eles continuam na aba Detalhes dos cartões de cada loja.']);
+  return [
+    { nome: 'Resumo por caixa', linhas: resumo, colunas: [10, 12, 7, 7, 14, 12, 10, 12, 14, 12, 14, 16, 12, 16, 40] },
+    { nome: 'Erros por venda', linhas: porVenda, colunas: [10, 12, 7, 7, 7, 9, 12, 12, 24, 50, 46, 28, 12] },
+    { nome: 'Pendências de valor', linhas: pendencias, colunas: [10, 12, 7, 7, 7, 9, 14, 32, 14, 14, 70] },
+    { nome: 'Texto para copiar', linhas: textoErrosOperacionais(rel).split('\n').map(function(l){ return [l]; }), colunas: [110] },
+    { nome: 'Como ler', linhas: como, colunas: [34, 110] }
+  ];
+}
+
+/* =========================================================================
    CONCILIAÇÃO PIX
    Relação de Vendas emitida com CARTEIRA DIGITAL ("Cart. Dig" = Pix) × extratos
    Sicredi, usando só os lançamentos RECEBIMENTO PIX. Cada loja recebe na própria
@@ -2280,7 +2506,88 @@ function renderStoresOverview(){
       + '<td>' + escapeHtml(p.banco.bandeira || 'Não identificada') + '<small>' + escapeHtml(MODAL_LABEL[p.banco.modalidade] || 'Não identificado') + ' · ' + (p.banco.parcelas || '—') + 'x</small></td>'
       + '<td>' + (issues.length ? issues.map(function(i){ return '<span class="audit-issue">' + escapeHtml(i) + '</span>'; }).join('') : '<span class="audit-success">✓ Conferido</span>') + '</td></tr>';
   }).join('');
+  renderErrosOperacionais();
 }
+
+/* ---------- Erros operacionais: resumo por loja e caixa, para o relatório diário ---------- */
+function renderErrosOperacionais(){
+  var m = state.multi;
+  state.errosOp = relatorioErrosOperacionais(m.views, m.semCielo, function(row){ return !!cardChecks[cardCheckKey(row)]; });
+  var rel = state.errosOp, g = rel.totais;
+  document.getElementById('errosResumo').textContent = g.lancamentos
+    ? plural(g.lancamentos, 'lançamento com erro', 'lançamentos com erro') + ' · ' + plural(g.erros, 'erro', 'erros') + ' · ' + reaisTexto(g.valor)
+    : 'Nenhum erro de cartão';
+  document.getElementById('errosLegenda').innerHTML = '<h4>Erros do caixa (contam no total)</h4>'
+    + Object.keys(ERROS_OPERACIONAIS).map(function(k){ return '<div><b>' + escapeHtml(ERROS_OPERACIONAIS[k].titulo) + '</b>' + escapeHtml(ERROS_OPERACIONAIS[k].explica) + '</div>'; }).join('')
+    + '<h4>Pendências de valor (⚠ conferir, não contam como erro)</h4>'
+    + Object.keys(PENDENCIAS_VALOR).map(function(k){ return '<div><b>' + escapeHtml(PENDENCIAS_VALOR[k].titulo) + '</b>' + escapeHtml(PENDENCIAS_VALOR[k].explica) + '</div>'; }).join('')
+    + '<h4>Como ler</h4>'
+    + '<div><b>Caixa e turno</b>Vêm da coluna Cx/Tu da Relação de Vendas: 3/1 = caixa 3, turno 1. Os vendedores são os códigos das vendas com erro ou pendência.</div>'
+    + '<div><b>Lançamento com erro × erros</b>Uma venda lançada com bandeira e débito/crédito errados é 1 lançamento com 2 erros. O valor é o da venda; o que está errado é o cartão lançado.</div>'
+    + '<div><b>Quando conta como erro</b>Só quando a venda foi ligada à Cielo com segurança (valor e horário próximo, ou POS no tempo da entrega). Sem esse vínculo, ela vira pendência.</div>'
+    + '<div><b>O que fica de fora</b>Linha repetida nos Lançamentos, registro repetido e venda sem lançamento interno são apontamentos de relatório: continuam na aba Detalhes dos cartões de cada loja.</div>';
+  document.getElementById('errosLojas').innerHTML = rel.lojas.map(function(loja, i){
+    var head = '<div class="erros-loja-head"><h3>' + escapeHtml(loja.nome) + (loja.datas.length ? ' – ' + escapeHtml(loja.datas.join(', ')) : '') + '</h3>'
+      + (loja.conferida ? '<button type="button" class="btn btn-ghost erros-copiar-loja" data-copiar-loja="' + i + '">Copiar</button>' : '') + '</div>';
+    if(!loja.conferida) return '<div class="panel erros-loja">' + head + '<p class="erros-off">' + escapeHtml(loja.motivo) + '</p></div>';
+    if(!loja.caixas.length && !loja.pendenciasLoja.length) return '<div class="panel erros-loja">' + head + '<p class="erros-nada">✓ Nenhum erro de cartão encontrado.</p></div>';
+    var caixas = loja.caixas.map(function(c){
+      var itens = [];
+      if(c.vendas.length){
+        itens.push('<li>' + plural(c.totais.lancamentos, 'lançamento de cartão com erro', 'lançamentos de cartão com erro') + ' · ' + reaisTexto(c.totais.valor) + '</li>');
+        itens.push('<li>' + plural(c.totais.erros, 'erro', 'erros') + ':<ul>' + linhasPorTipo(c.vendas).map(function(t){ return '<li>' + escapeHtml(t) + '</li>'; }).join('') + '</ul></li>');
+      } else itens.push('<li>Nenhum erro de cartão</li>');
+      linhasPendencias(c.pendencias).forEach(function(t){ itens.push('<li class="erros-pend">⚠ ' + escapeHtml(t) + '</li>'); });
+      var linhas = c.vendas.map(function(v){
+        return '<tr><td>' + escapeHtml(v.hora) + '<small>Reg. ' + escapeHtml(v.registro) + '</small></td><td>' + escapeHtml(v.vendedor || '—') + '</td><td class="num">' + fmtBRL(v.valor) + '</td>'
+          + '<td>' + v.erros.map(function(e){ return escapeHtml(e.detalhe.charAt(0).toUpperCase() + e.detalhe.slice(1)); }).join('<br>') + '<small>Sistema: ' + escapeHtml(v.lancado) + '<br>Cielo: ' + escapeHtml(v.cielo) + '</small></td>'
+          + '<td>' + (v.corrigida ? '✓' : '') + '</td></tr>';
+      }).concat(c.pendencias.map(function(p){
+        return '<tr class="erros-pend"><td>' + escapeHtml(p.hora) + '<small>Reg. ' + escapeHtml(p.registro) + '</small></td><td>' + escapeHtml(p.vendedor || '—') + '</td><td class="num">' + fmtBRL(p.valorSistema) + '</td>'
+          + '<td>⚠ ' + escapeHtml(PENDENCIAS_VALOR[p.tipo].titulo) + (p.valorCielo != null ? '<small>Na Cielo: ' + fmtBRL(p.valorCielo) + '</small>' : '') + '</td><td></td></tr>';
+      }));
+      return '<div class="erros-caixa"><h4>' + escapeHtml(tituloCaixa(c)) + '</h4><ul>' + itens.join('') + '</ul>'
+        + '<details><summary>Ver as vendas (' + linhas.length + ')</summary><table class="erros-vendas"><thead><tr><th>Hora</th><th>Vend.</th><th class="num">Valor</th><th>O que aconteceu</th><th title="Marcada como corrigida na conferência por venda">Corr.</th></tr></thead><tbody>' + linhas.join('') + '</tbody></table></details></div>';
+    }).join('');
+    var t = loja.totais;
+    var total = '<div class="erros-total">TOTAL DA ' + escapeHtml(loja.nome.toUpperCase()) + ': ' + (t.lancamentos ? plural(t.lancamentos, 'lançamento com erro', 'lançamentos com erro') + ' · ' + plural(t.erros, 'erro', 'erros') + ' · ' + reaisTexto(t.valor) : 'nenhum erro de cartão')
+      + linhasPendencias(loja.pendenciasLoja).map(function(x){ return '<span class="erros-pend">⚠ Mais ' + escapeHtml(x) + '</span>'; }).join('') + '</div>';
+    return '<div class="panel erros-loja">' + head + caixas + total + '</div>';
+  }).join('');
+}
+
+function copiarTexto(texto){
+  function reserva(){
+    var area = document.createElement('textarea');
+    area.value = texto; area.setAttribute('readonly', ''); area.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(area); area.select();
+    var ok = false; try { ok = document.execCommand('copy'); } catch(e){}
+    area.remove();
+    return ok ? Promise.resolve() : Promise.reject();
+  }
+  var tentativa = navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(texto).catch(reserva) : reserva();
+  return tentativa.then(function(){ showToast('Resumo copiado. Agora é só colar no relatório.'); }, function(){ showToast('Não consegui copiar. Baixe o Excel e use a aba "Texto para copiar".', true); });
+}
+
+document.getElementById('btnCopiarErros').addEventListener('click', function(){ if(state.errosOp) copiarTexto(textoErrosOperacionais(state.errosOp)); });
+document.getElementById('errosLojas').addEventListener('click', function(e){
+  var botao = e.target.closest('[data-copiar-loja]');
+  if(!botao || !state.errosOp) return;
+  var loja = state.errosOp.lojas[Number(botao.dataset.copiarLoja)];
+  var texto = textoErrosOperacionais({ lojas: [loja], totais: loja.totais, datas: loja.datas });
+  copiarTexto(texto.split('\n').slice(2, -2).join('\n').replace(/\n+$/, ''));
+});
+document.getElementById('btnExcelErros').addEventListener('click', function(){
+  if(!state.errosOp) return;
+  var wb = XLSX.utils.book_new();
+  planilhasErrosOperacionais(state.errosOp).forEach(function(aba){
+    var ws = XLSX.utils.aoa_to_sheet(aba.linhas);
+    ws['!cols'] = aba.colunas.map(function(w){ return { wch: w }; });
+    XLSX.utils.book_append_sheet(wb, ws, aba.nome);
+  });
+  var data = state.errosOp.datas[0] ? parseDateAny(state.errosOp.datas[0]) : new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(wb, 'erros_operacionais_' + data + '.xlsx');
+});
 
 function updateExportButton(){
   var count = state.multi && state.multi.multi ? state.multi.views.reduce(function(n, v){ return n + v.divergences.length; }, 0) : state.divergences.length;

@@ -10,7 +10,7 @@ function loadEngine(){
   const shared = fs.readFileSync(path.join(root, 'js/shared.js'), 'utf8');
   vm.runInContext(shared.slice(shared.indexOf('function fmtBRL')), context);
   const source = fs.readFileSync(path.join(root, 'ferramentas/conciliacao/conciliacao.js'), 'utf8');
-  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { brandLabel, paymentLabel, parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, cardRangeWarning, buildCardGroups, buildCardChannelGroups, reconcile, launchCoverageMessage, linkLaunches, assignCieloStores, reconcileStores, storeName, cardCheckKey }; };', context);
+  vm.runInContext(source.slice(0, source.indexOf("var dropzone =")) + '\n' + source.slice(source.indexOf('function buildCardGroups('), source.indexOf('function cardGroups(')) + '\nreturn { brandLabel, paymentLabel, parseCardLaunchLines, aggregateCardLaunches, parseCaixaLines, parseCieloPdfLines, matchCardTransactions, buildCardAudit, cardRangeWarning, buildCardGroups, buildCardChannelGroups, reconcile, launchCoverageMessage, linkLaunches, assignCieloStores, reconcileStores, storeName, cardCheckKey, relatorioErrosOperacionais, textoErrosOperacionais, planilhasErrosOperacionais }; };', context);
   return context.window.__tool_init_conciliacao();
 }
 module.exports = { loadEngine };
@@ -38,7 +38,7 @@ test('Relação preserva Cx/Tu e código do vendedor para identificar o respons�
 
 test('marcação de venda corrigida não passa para outra loja, dia ou registro repetido', () => {
   const key = (r) => engine.cardCheckKey(r);
-  const base = sale(85.98, '08:39', '9000011');
+  const base = sale(85.98, '08:39', '9000013');
   assert.equal(key({ sale: base }), key({ sale: { ...base } }));
   assert.notEqual(key({ sale: base }), key({ sale: { ...base, loja: '1' } }));
   assert.notEqual(key({ sale: base }), key({ sale: { ...base, data: '2026-09-10' } }));
@@ -54,7 +54,7 @@ test('parcelas se somam em centavos, com NSU preservado e total impresso validad
   assert.throws(() => engine.parseCardLaunchLines(launchFixture.filter((_, i) => i !== 2)), /total impresso/);
 });
 test('parcelas idênticas são preservadas e registros de lojas diferentes não se misturam', () => {
-  const lines = engine.parseCardLaunchLines(['7-LOJA 7', '09/09/2026', '1 - MASTERCARD 9010 2 41,74 1,99 40,91 900000010', '1 - MASTERCARD 9010 2 41,74 1,99 40,91 900000010']);
+  const lines = engine.parseCardLaunchLines(['7-LOJA 7', '09/09/2026', '1 - MASTERCARD 9010 2 41,74 1,99 40,91 900000012', '1 - MASTERCARD 9010 2 41,74 1,99 40,91 900000012']);
   assert.equal(engine.aggregateCardLaunches(lines)[0].valor, 83.48);
   assert.equal(engine.aggregateCardLaunches([...lines, { ...lines[0], loja: '8' }]).length, 2);
 });
@@ -120,7 +120,7 @@ test('venda "Não aprovada" é descartada e não disputa o vínculo com a aprova
     '21/10/2026 08:56 1029024402 11.719.336/0001-25 Débito à vista Elo R$ 9,99 -R$ 0,10 R$ 9,89 Aprovada'
   ]);
   assert.equal(cielo.length, 1); assert.equal(cielo[0].modalidade, 'Debito');
-  const [caixa] = engine.parseCaixaLines(['1-LOJA 1 JIE', '9000007 Bal 900011 21/10/2026 08:57 3/ 1 106 0,0% Cartao Mag 9,99']);
+  const [caixa] = engine.parseCaixaLines(['1-LOJA 1 JIE', '9000009 Bal 900011 21/10/2026 08:57 3/ 1 106 0,0% Cartao Mag 9,99']);
   const result = engine.matchCardTransactions([caixa], cielo);
   assert.equal(result.matched.length, 1); assert.equal(result.sobras.length, 0);
 });
@@ -189,8 +189,8 @@ test('indicadores ficam alinhados e somente divergências recebem destaque', () 
 // como 11 de abril, enquanto Relação e Cielo são de 4 de novembro.
 const relacaoNov = engine.parseCaixaLines([
   '1-LOJA 1 JIE',
-  '9000008 Bal 900012 04/11/2026 06:54 3/ 1 106 0,0% Cartao Mag 13,99',
-  '9000009 Bal 900013 04/11/2026 07:02 3/ 1 106 0,0% Cartao Mag 27,98'
+  '9000010 Bal 900012 04/11/2026 06:54 3/ 1 106 0,0% Cartao Mag 13,99',
+  '9000011 Bal 900013 04/11/2026 07:02 3/ 1 106 0,0% Cartao Mag 27,98'
 ]);
 const cieloNov = engine.parseCieloPdfLines([
   '04/11/2026 06:53 1029024402 11.719.336/0001-25 Crédito à vista Visa R$ 13,99 -R$ 0,25 R$ 13,74 Aprovada',
@@ -213,7 +213,7 @@ test('Lançamentos de outro dia não viram pendências falsas e a inversão dia/
   assert.equal(audit.coverage.swappedDate, true);
   assert.deepEqual(Array.from(audit.coverage.lancamentos.datas), ['2026-04-11']);
   assert.equal(audit.coverage.lancamentos.registroMin, 9000001);
-  assert.equal(audit.coverage.relacao.registroMax, 9000009);
+  assert.equal(audit.coverage.relacao.registroMax, 9000011);
 
   const message = engine.launchCoverageMessage(audit.coverage);
   assert.match(message.detail, /Nenhum dos 2 registros dos Lançamentos/);
@@ -222,7 +222,7 @@ test('Lançamentos de outro dia não viram pendências falsas e a inversão dia/
   assert.match(message.action, /para 04\/11\/2026/);
   assert.match(message.action, /mês\/dia/);
   assert.match(message.action, /digitar 11\/04\/2026/);
-  assert.match(message.action, /a data acima das linhas deve ser 04\/11\/2026 e os registros devem ficar perto de 9000008 a 9000009/);
+  assert.match(message.action, /a data acima das linhas deve ser 04\/11\/2026 e os registros devem ficar perto de 9000010 a 9000011/);
   assert.equal(message.facts[0].bandeiras, 'American Express 1 · Mastercard 1');
   assert.equal(message.facts[2].bandeiras, 'Visa 2');
   assert.deepEqual(Array.from(message.facts, f => f.label), ['Lançamentos de Cartão', 'Relação de Vendas', 'Cielo']);
@@ -245,10 +245,10 @@ test('Lançamentos de outra loja pedem o relatório da loja certa, sem sugerir i
 test('Lançamentos do mesmo dia seguem para a conferência e datas extras são apontadas', () => {
   const mesmoDia = engine.parseCardLaunchLines([
     '1-LOJA 1 JIE', '04/11/2026',
-    '2 - TEF VISA 1X 9000008 1 13,99 1,78 13,74 900000001',
-    '6 - TEF VISA DÉBITO 9000009 1 27,98 0,89 27,73 900000002',
+    '2 - TEF VISA 1X 9000010 1 13,99 1,78 13,74 900000001',
+    '6 - TEF VISA DÉBITO 9000011 1 27,98 0,89 27,73 900000002',
     '05/11/2026',
-    '6 - TEF VISA DÉBITO 9000010 1 10,00 0,89 9,91 900000003'
+    '6 - TEF VISA DÉBITO 9000012 1 10,00 0,89 9,91 900000003'
   ]);
   const result = engine.reconcile(relacaoNov, [], cieloNov);
   const audit = engine.buildCardAudit(relacaoNov, mesmoDia, cieloNov, result.pairs);
@@ -270,7 +270,7 @@ const relacaoGeral = [
   '9000004 Bal 900008 29/09/2026 07:55 3/ 1 106 0,0% Cartao Mag 16,98',
   '9000006 Dom 900010 29/09/2026 17:42 3/ 2 35 0,0% Cartao Mag 154,96',
   '2-LOJA 2 MEG 1',
-  '900017 Bal 900002 29/09/2026 07:32 2/ 1 103 0,0% Cartao Mag 7,99',
+  '900019 Bal 900002 29/09/2026 07:32 2/ 1 103 0,0% Cartao Mag 7,99',
   '6-LOJA 6 MEG 5',
   '900014 Bal 900003 29/09/2026 07:16 1/ 1 113 0,0% Cartao Mag 40,98',
   '900015 Dom 900004 29/09/2026 17:55 1/ 2 63 0,0% Cartao Mag 108,97',
@@ -286,7 +286,7 @@ const lancamentosGerais = [
   '26 - POS VISA 1X 9000006 1 154,96 1,39 152,81 90000001',
   '1 - TEF MASTER 1X 9000004 1 16,98 1,99 16,64 900000006',
   '2 - LOJA 2 MEG 1',
-  '8 - POS AMEX 1X 900017 1 7,99 2,12 7,82 90000003',
+  '8 - POS AMEX 1X 900019 1 7,99 2,12 7,82 90000003',
   '6 - LOJA 6 MEG 5',
   '30 - POS VISA DÉBITO 900015 1 108,97 0,85 108,04 900001',
   '30 - POS VISA DÉBITO 900016 1 5,99 0,85 5,94 9015',
@@ -443,4 +443,68 @@ test('PIX continua conciliando recebimentos no próximo dia útil', () => {
 test('PDF parcialmente reconhecido é bloqueado quando o total impresso difere', () => {
   assert.throws(() => engine.parseCaixaLines(['7-LOJA 7', '9006 Bal 9005 09/09/2026 07:02 1/ 1 53 0,0% Cartao Mag 38,48', 'Total Geral .....: 48,48']), /total impresso/);
   assert.throws(() => engine.parseCieloPdfLines(['2 R$ 48,48 -R$ 0,43 R$ 48,05', '09/09/2026 07:01 Débito Elo R$ 38,48 -R$ 0,33 R$ 38,15 Aprovada']), /totalizador/);
+});
+
+test('erros operacionais: separados por loja e caixa/turno, com vendedor e detalhe do que foi lançado', () => {
+  const { caixa, lanc } = geral();
+  const r = engine.reconcileStores(caixa, cielo(cieloLoja1, cieloLoja4, cieloLoja5), lanc);
+  const rel = engine.relatorioErrosOperacionais(r.views, r.semCielo);
+  same(rel.lojas.map(l => [l.nome, l.conferida]), [['Loja 1', true], ['Loja 4', true], ['Loja 5', true], ['Loja 2', false]]);
+  const [l1, l4, l5, l2] = rel.lojas;
+  // Loja 1: venda Elo débito lançada como TEF MASTER 1X (crédito): 1 lançamento com 2 erros.
+  same(l1.caixas.map(c => [c.caixa, c.turno, c.vendedores, c.totais.lancamentos, c.totais.erros]), [['3', '1', ['106'], 1, 2]]);
+  same(l1.caixas[0].vendas[0].erros.map(e => e.detalhe), ['cartão Elo lançado como Mastercard', 'débito lançado como crédito']);
+  assert.equal(l1.totais.valor, 1698, 'valor da venda com erro, em centavos');
+  // Loja 4: pagamento em dois cartões, ambos lançados como AMEX.
+  same([l4.totais.lancamentos, l4.totais.erros, l4.totais.porTipo.bandeira, l4.totais.porTipo.modalidade], [2, 3, 2, 1]);
+  // Loja 5: sem erro de cartão; as diferenças de valor ficam como pendência no caixa e a sobra da Cielo na loja.
+  assert.equal(l5.totais.erros, 0);
+  same(l5.caixas.map(c => [c.caixa, c.turno, c.pendencias.map(p => [p.tipo, p.registro])]), [['1', '2', [['valor', '900015'], ['ausente', '900016']]]]);
+  same(l5.pendenciasLoja.map(p => [p.tipo, p.valorCielo]), [['sobra', 7.99]]);
+  assert.match(l2.motivo, /Sem acesso à Cielo/);
+  same([rel.totais.lancamentos, rel.totais.erros, rel.totais.valor, rel.totais.pendencias], [3, 5, 10694, 3]);
+  same(Array.from(rel.datas), ['29/09/2026']);
+});
+
+test('erros operacionais: texto para colar e abas do Excel', () => {
+  const { caixa, lanc } = geral();
+  const r = engine.reconcileStores(caixa, cielo(cieloLoja1, cieloLoja4, cieloLoja5), lanc);
+  const corrigida = row => row.sale && row.sale.registro === '9000004';
+  const rel = engine.relatorioErrosOperacionais(r.views, r.semCielo, corrigida);
+  const texto = engine.textoErrosOperacionais(rel).replace(/\u00a0/g, ' ');
+  assert.match(texto, /LOJA 1 – 29\/09\/2026\nCAIXA 3 – TURNO 1 \(Vendedor 106\)\n• 1 lançamento de cartão com erro · R\$ 16,98\n• 2 erros:\n   – 1 × troca de bandeira \(cartão Elo lançado como Mastercard\)\n   – 1 × troca de débito\/crédito \(débito lançado como crédito\)/);
+  assert.match(texto, /2 × troca de bandeira \(1 × cartão Mastercard lançado como American Express; 1 × cartão Elo lançado como American Express\)/);
+  assert.match(texto, /CAIXA 1 – TURNO 2 \(Vendedores 35 e 63\)\n• Nenhum erro de cartão\n• ⚠ 1 venda sem correspondência na Cielo · R\$ 5,99/);
+  assert.match(texto, /TOTAL DA LOJA 5: nenhum erro de cartão\n⚠ Mais 1 venda na Cielo sem venda no sistema · R\$ 7,99/);
+  assert.match(texto, /LOJA 2\nSem acesso à Cielo desta loja: não conferida\./);
+  assert.match(texto, /TOTAL DAS LOJAS: 3 lançamentos com erro · 5 erros · R\$ 106,94 · 3 pendências de valor \(R\$ 122,95\)$/);
+  const abas = engine.planilhasErrosOperacionais(rel);
+  same(abas.map(a => a.nome), ['Resumo por caixa', 'Erros por venda', 'Pendências de valor', 'Texto para copiar', 'Como ler']);
+  same(abas[0].linhas[1], ['Loja 1', '29/09/2026', '3', '1', '106', 1, 2, 1, 1, 0, 0, 16.98, 0, 0, '']);
+  same(abas[0].linhas[abas[0].linhas.length - 1].slice(0, 7), ['TOTAL DAS LOJAS', '29/09/2026', '', '', '', 3, 5]);
+  assert.equal(abas[1].linhas.length, 1 + 5, 'uma linha por erro');
+  same(abas[1].linhas[1].slice(8), ['Troca de bandeira', 'Cartão Elo lançado como Mastercard', 'Mastercard · Crédito · 1x · TEF MASTER 1X', 'Elo · Débito · 1x', 'Sim']);
+  assert.equal(abas[2].linhas.length, 1 + 3);
+  assert.ok(abas.every(a => a.colunas.length === a.linhas[0].length), 'largura definida para cada coluna');
+});
+
+test('erros operacionais: parcelas trocadas e cartão de outra faixa de parcelas', () => {
+  const caixa = engine.parseCaixaLines(['1-LOJA 1 JIE', '9000007 Bal 900017 29/09/2026 10:00 2/ 1 70 0,0% Cartao Mag 99,67', '9000008 Bal 900018 29/09/2026 11:00 2/ 1 113 0,0% Cartao Mag 50,00']);
+  const lanc = engine.parseCardLaunchLines(['1-LOJA 1 JIE', '29/09/2026',
+    '1 - TEF MASTER 1X 9000007 2 49,84 1,99 48,85 900000010', '1 - TEF MASTER 1X 9000007 2 49,83 1,99 48,84 900000010',
+    '16 - TEF MASTER 2X - 3X 9000008 2 25,00 1,99 24,50 900000011', '16 - TEF MASTER 2X - 3X 9000008 2 25,00 1,99 24,50 900000011']);
+  const banks = cielo([
+    '29/09/2026 10:00 1029024402 11.719.336/0001-25 Crédito parcelado loja 2x Mastercard R$ 99,67 -R$ 1,99 R$ 97,68 Aprovada',
+    '29/09/2026 11:00 1029024402 11.719.336/0001-25 Crédito parcelado loja 3x Mastercard R$ 50,00 -R$ 1,00 R$ 49,00 Aprovada'
+  ]);
+  const view = engine.reconcileStores(caixa, banks, lanc).views[0];
+  const rel = engine.relatorioErrosOperacionais([view], []);
+  const vendas = rel.lojas[0].caixas[0].vendas;
+  same(vendas.map(v => [v.registro, v.erros.map(e => [e.tipo, e.detalhe])]), [
+    ['9000007', [['cartao', 'venda em 2x no cartão TEF MASTER 1X (cadastrado para 1x)']]],
+    ['9000008', [['parcelas', 'venda em 3x lançada como 2x']]]
+  ]);
+  const texto = engine.textoErrosOperacionais(rel);
+  assert.match(texto, /CAIXA 2 – TURNO 1 \(Vendedores 70 e 113\)/);
+  assert.match(texto, /1 × troca de parcelas \(venda em 3x lançada como 2x\)\n   – 1 × cartão de parcelas errado/);
 });

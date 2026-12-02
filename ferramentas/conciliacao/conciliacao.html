@@ -314,6 +314,19 @@
         <div class="empty-state" id="posEmpty" hidden><h4>Nenhuma venda POS de outra loja na Cielo da Loja 5</h4><p id="posEmptyNote">Todas as vendas foram encontradas na Cielo da própria loja.</p></div>
         <div class="source-note">Na POS, o entregador passa o cartão no cliente e o caixa finaliza a venda depois. Por isso a Cielo registra antes do caixa; essa diferença de horário é o tempo da entrega (até 3 horas).</div>
       </div>
+      <div class="section-head erros-head">
+        <h2>5. Erros operacionais de cartão</h2>
+        <div class="erros-acoes">
+          <span class="sub" id="errosResumo"></span>
+          <button class="btn btn-ghost" id="btnCopiarErros" type="button">Copiar resumo</button>
+          <button class="btn btn-ghost" id="btnExcelErros" type="button">Baixar Excel</button>
+        </div>
+      </div>
+      <details class="panel erros-legenda">
+        <summary>O que conta como erro e como ler este resumo</summary>
+        <div class="erros-legenda-corpo" id="errosLegenda"></div>
+      </details>
+      <div class="erros-lojas" id="errosLojas"></div>
     </div>
 
     <div id="storeDetail">
