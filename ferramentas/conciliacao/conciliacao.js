@@ -48,16 +48,25 @@ var MODAL_LABEL = { PIX: 'PIX', Debito: 'Débito', Credito: 'Crédito', Dinheiro
 // cada loja é reconhecida pelo estabelecimento que aparece em cada venda.
 var STORES = {
   '1': { nome: 'Loja 1', estabelecimento: '1029024402' },
-  '2': { nome: 'Loja 2', semCielo: 'Sem acesso à Cielo desta loja' },
+  '2': { nome: 'Loja 2', estabelecimento: '44260107', adquirente: 'Sicredi' },
   '3': { nome: 'Loja 3', estabelecimento: '1040788502' },
   '7': { nome: 'Loja 4', estabelecimento: '3002105343' },
   '6': { nome: 'Loja 5', estabelecimento: '2800327299' }
 };
-// Venda na POS de qualquer loja (menos a 2) cai na Cielo da Loja 5. O entregador
+// Venda na POS de qualquer loja pode cair na Cielo da Loja 5 (a Loja 2 também,
+// confirmado com o movimento de 30/11/2026). O entregador
 // passa o cartão no cliente e o caixa finaliza depois: a Cielo vem antes do caixa.
 var POS_STORE = '6';
-var POS_SOURCE_STORES = ['1', '3', '7', '6'];
+var POS_SOURCE_STORES = ['1', '2', '3', '7', '6'];
+// Maquininha (loja dona do estabelecimento) → lojas cujas vendas POS podem cair nela.
+// A Loja 4 (código 7) também usa a maquininha Sicredi da Loja 2.
+var POS_ROTAS = { '6': POS_SOURCE_STORES, '2': ['7'] };
 var DELIVERY_MAX_MINUTES = 180;
+// Adquirente de cada loja: Cielo, menos a Loja 2, que recebe pela Sicredi.
+function adquirente(loja){ return STORES[loja] && STORES[loja].adquirente || 'Cielo'; }
+function maquininha(loja){ return adquirente(loja) + ' da ' + storeName(loja); }
+// Maquininhas de outras lojas onde uma venda POS desta loja pode ter caído.
+function rotasPos(loja){ return Object.keys(POS_ROTAS).filter(function(k){ return k !== loja && POS_ROTAS[k].includes(loja); }); }
 
 function storeName(loja){ return STORES[loja] ? STORES[loja].nome : 'Loja ' + loja; }
 function storeCodeNote(loja){ return storeName(loja) === 'Loja ' + loja ? '' : 'código ' + loja + ' no sistema'; }
@@ -479,6 +488,7 @@ async function parseCielo(file){
   }
   var wb = await readWorkbook(file);
   var matrix = sheetToMatrix(wb, 0);
+  if(isSicrediCartaoMatrix(matrix)) return parseSicrediCartaoMatrix(matrix);
   var headerIdx = findHeaderRow(matrix, ['data da venda', 'forma de pagamento', 'valor bruto']);
   if(headerIdx === -1) throw new Error('Não foi possível localizar o cabeçalho no extrato Cielo.');
 
@@ -519,6 +529,65 @@ async function parseCielo(file){
     });
   }
   return out;
+}
+
+/* =========================================================================
+   PARSING — RELATÓRIO DE VENDAS DETALHADO SICREDI (maquininha da Loja 2)
+   Traz cartão e PIX da mesma maquininha. A conferência de cartão usa só o
+   cartão aprovado; o PIX continua na conciliação PIX (extratos das contas).
+   Venda parcelada vem em uma linha por parcela ("1 de 2", "2 de 2").
+   O "Comprovante de venda" do TEF é o NSU dos Lançamentos.
+   ========================================================================= */
+function sicrediHeaderRow(matrix){
+  return matrix.slice(0, 60).findIndex(function(row){
+    var t = (row || []).map(normalizeText);
+    return t.includes('COMPROVANTE DE VENDA') && t.includes('DATA DA VENDA') && t.some(function(c){ return /^VALOR BRUTO TRANSACAO$/.test(c); });
+  });
+}
+function isSicrediCartaoMatrix(matrix){ return sicrediHeaderRow(matrix) >= 0; }
+
+function sicrediBandeira(valor){
+  var t = normalizeText(valor);
+  if(/^(MDS|MAESTRO)\b/.test(t)) return 'Mastercard';
+  if(/^AMEX\b/.test(t)) return 'American Express';
+  return detectBrand(t);
+}
+
+function parseSicrediCartaoMatrix(matrix){
+  var hi = sicrediHeaderRow(matrix);
+  if(hi < 0) throw new Error('Não foi possível localizar o cabeçalho no relatório de vendas da Sicredi.');
+  var H = matrix[hi].map(normalizeText);
+  function col(nome){ return H.indexOf(nome); }
+  var c = { data: col('DATA DA VENDA'), hora: col('HORA DA VENDA'), aut: col('CODIGO DE AUTORIZACAO'), estab: col('CODIGO DO ESTABELECIMENTO'),
+    modalidade: col('MODALIDADE'), produto: col('PRODUTO'), parcelas: col('PARCELAS'), bandeira: col('BANDEIRA'), canal: col('CANAL'),
+    bruto: col('VALOR BRUTO TRANSACAO'), liquido: col('VALOR LIQUIDO DA PARCELA/TRANSACAO'), status: col('STATUS'),
+    terminal: col('NUMERO DO TERMINAL'), comprovante: col('COMPROVANTE DE VENDA'), prepago: col('CARTAO PRE-PAGO') };
+  if([c.data, c.modalidade, c.bruto, c.status, c.comprovante].some(function(i){ return i < 0; })) throw new Error('Colunas obrigatórias não encontradas no relatório de vendas da Sicredi.');
+  var vendas = new Map();
+  matrix.slice(hi + 1).forEach(function(row){
+    if(!row || !String(row[c.data] || '').trim()) return;
+    var modalidade = normalizeText(row[c.modalidade]);
+    if(!/^(DEBITO|CREDITO)$/.test(modalidade) || normalizeText(row[c.status]) !== 'APROVADA') return; // PIX, recusada e cancelada ficam de fora
+    var data = parseDateAny(row[c.data]), valor = parseValorBR(row[c.bruto]);
+    if(!data || !Number.isFinite(valor) || valor <= 0) return;
+    var parc = String(row[c.parcelas] || '').match(/de\s*(\d+)/i);
+    var chave = [data, row[c.aut], row[c.comprovante], row[c.terminal]].join('|');
+    if(!vendas.has(chave)){
+      var canal = c.canal >= 0 ? String(row[c.canal] || '') : '';
+      vendas.set(chave, {
+        origem: 'Sicredi', data: data, hora: parseTimeAny(row[c.hora]), modalidade: modalidade === 'DEBITO' ? 'Debito' : 'Credito', documento: '',
+        valor: valor, bandeira: c.bandeira >= 0 ? sicrediBandeira(row[c.bandeira]) : null, parcelas: parc ? Number(parc[1]) : 1,
+        nsu: String(row[c.comprovante] || '').trim(), valorLiquido: 0, linhasParcela: 0,
+        estabelecimento: c.estab >= 0 ? String(row[c.estab] || '').replace(/\D/g, '') : '',
+        terminal: c.terminal >= 0 ? String(row[c.terminal] || '').trim() : '', canal: /^TEF/i.test(canal.trim()) ? 'TEF' : 'POS', // 'APOS Sitef' é a POS
+        raw: [row[c.modalidade], row[c.produto], row[c.parcelas], row[c.bandeira], canal].filter(function(x){ return x && x !== '-'; }).join(' · ')
+      });
+    }
+    var v = vendas.get(chave), liq = parseValorBR(row[c.liquido]);
+    v.linhasParcela++;
+    if(Number.isFinite(liq)) v.valorLiquido = (cents(v.valorLiquido) + cents(liq)) / 100;
+  });
+  return Array.from(vendas.values());
 }
 
 // "Não aprovada" também contém a palavra APROVADA; ela não pode entrar como venda.
@@ -921,7 +990,7 @@ function buildCardAudit(caixa, launchLines, cielo, pairs){
     if(launch && launch.linhas.some(function(l){ return !l.cadastroValido; })) issues.push('Código e descrição divergentes do cadastro de cartões');
     if(launch && launch.faixaParcelas && !launch.faixaParcelas.includes(launch.parcelas)) issues.push('Parcelas fora da faixa do cartão cadastrado');
     var confirmed = !!pair && (pair.confidence === 'horario' || pair.confidence === 'entrega');
-    if(!pair) issues.push(pairs.posSemCielo && pairs.posSemCielo.has(sale) ? 'Venda POS: Cielo da ' + storeName(POS_STORE) + ' não enviada' : 'Sem correspondência segura na Cielo');
+    if(!pair) issues.push(pairs.posSemCielo && pairs.posSemCielo.has(sale) ? 'Venda POS: ' + (pairs.posSemCielo.get ? pairs.posSemCielo.get(sale) : maquininha(POS_STORE)) + ' não enviada' : 'Sem correspondência segura na ' + adquirente(sale.loja));
     if(pair && !confirmed) issues.push('Conferir vínculo: apenas data e valor');
     if(pair && cents(sale.valor) !== cents(pair.banco.valor)) issues.push('Valor Cielo divergente');
     var reliable = launch && confirmed && cents(sale.valor) === cents(pair.banco.valor) && !issues.some(function(issue){ return /Registro repetido|Sem lançamento|Mais de um lançamento|Parcelas internas|Código e descrição|dois cartões/.test(issue); });
@@ -937,7 +1006,7 @@ function buildCardAudit(caixa, launchLines, cielo, pairs){
     rows.push({ sale: sale, launch: launch, bank: pair ? pair.banco : null, issues: issues, brand: brand, mode: mode, installments: installments, internalOK: internal.length === 1 && launch && launch.linhas.length === launch.parcelas, confidence: pair ? pair.confidence : null });
   });
   groups.filter(function(g){ return !used.has(g); }).forEach(function(g){ rows.push({ sale: null, launch: g, bank: null, issues: ['Lançamento sem venda na Relação'], internalOK: false }); });
-  pairs.sobras.forEach(function(b){ rows.push({ sale: null, launch: null, bank: b, issues: ['Venda Cielo sem correspondência segura'], internalOK: false }); });
+  pairs.sobras.forEach(function(b){ rows.push({ sale: null, launch: null, bank: b, issues: ['Venda ' + adquirente(b.loja) + ' sem correspondência segura'], internalOK: false }); });
   rows.sort(function(a,b){ var x = a.sale || a.launch || a.bank, y = b.sale || b.launch || b.bank; return (x.data + (x.hora || '') + (x.registro || '')).localeCompare(y.data + (y.hora || '') + (y.registro || '')); });
   return { rows: rows, groups: groups, lineCount: launchLines.length, internalCount: rows.filter(function(r){ return r.internalOK; }).length, coverage: coverage };
 }
@@ -998,10 +1067,11 @@ function reconcileStores(caixa, cieloTx, launchLines){
   if(!cieloStores.some(function(l){ return relStores.includes(l); })){
     throw new Error('A Cielo enviada é da ' + storeList(cieloStores) + ', mas a Relação de Vendas só tem vendas da ' + storeList(relStores) + '. Envie a Relação da mesma loja ou a Relação com todas as lojas.');
   }
-  var posStoreSent = cieloStores.includes(POS_STORE);
-  function posRouted(sale){ return isPos(sale) && sale.loja !== POS_STORE && POS_SOURCE_STORES.includes(sale.loja); }
-  function allowed(sale, bank){ return bank.loja === sale.loja || (bank.loja === POS_STORE && posRouted(sale)); }
-  var inScope = caixa.filter(function(s){ return cieloStores.includes(s.loja) || (posStoreSent && posRouted(s)); });
+  function posRouted(sale){ return isPos(sale) && rotasPos(sale.loja).length > 0; }
+  function allowed(sale, bank){ return bank.loja === sale.loja || (isPos(sale) && rotasPos(sale.loja).includes(bank.loja)); }
+  // Maquininhas de outras lojas que não foram enviadas e poderiam ter a venda POS.
+  function posFaltando(sale){ return posRouted(sale) ? rotasPos(sale.loja).filter(function(l){ return !cieloStores.includes(l); }) : []; }
+  var inScope = caixa.filter(function(s){ return cieloStores.includes(s.loja) || (posRouted(s) && rotasPos(s.loja).some(function(l){ return cieloStores.includes(l); })); });
   var pairs = matchCardTransactions(inScope, cielo, { allowed: allowed, isPos: isPos, launchOf: launchOf });
   var linked = pairs.matched.concat(pairs.divergValor);
   var multi = cieloStores.length > 1 || relStores.length > 1;
@@ -1017,7 +1087,9 @@ function reconcileStores(caixa, cieloTx, launchLines){
       ausentes: pairs.ausentes.filter(function(s){ return s.loja === loja; }),
       sobras: pairs.sobras.filter(function(b){ return b.loja === loja; })
     };
-    viewPairs.posSemCielo = new Set(posStoreSent ? [] : viewPairs.ausentes.filter(posRouted));
+    // Venda POS sem par quando falta a maquininha de outra loja: fica como "não enviada", não como falta.
+    viewPairs.posSemCielo = new Map();
+    viewPairs.ausentes.forEach(function(s){ var f = posFaltando(s); if(f.length) viewPairs.posSemCielo.set(s, listaE(f.map(maquininha))); });
     var posFora = linked.filter(function(p){ return own(p) && p.banco.loja !== loja; });
     var posRecebidas = linked.filter(function(p){ return !own(p) && p.banco.loja === loja; });
 
@@ -1027,19 +1099,21 @@ function reconcileStores(caixa, cieloTx, launchLines){
       if(p.banco.loja !== loja) d.origemBanco = 'Cielo · ' + storeName(p.banco.loja);
       divergences.push(d);
     });
-    viewPairs.ausentes.forEach(function(s){ divergences.push(buildDivergence(viewPairs.posSemCielo.has(s) ? 'pos_sem_cielo' : 'ausente_banco', s, 'Cielo')); });
-    viewPairs.sobras.forEach(function(b){ divergences.push(buildDivergence('sobra_banco', b, 'Cielo')); });
+    viewPairs.ausentes.forEach(function(s){
+      var d = buildDivergence(viewPairs.posSemCielo.has(s) ? 'pos_sem_cielo' : 'ausente_banco', s, adquirente(loja));
+      if(viewPairs.posSemCielo.has(s)) d.maquininhaFaltando = viewPairs.posSemCielo.get(s);
+      divergences.push(d);
+    });
+    viewPairs.sobras.forEach(function(b){ divergences.push(buildDivergence('sobra_banco', b, adquirente(loja))); });
 
     var caixaCents = cents(sumValues(sales)), poolCents = cents(sumValues(pool));
     var foraCents = bankSum(posFora), recebidasCents = bankSum(posRecebidas);
-    var summary = [{ modalidade: multi ? 'Caixa × Cielo · ' + storeName(loja) : 'Caixa × Cielo', caixa: caixaCents / 100, banco: poolCents / 100, batidos: pairs.matched.filter(function(p){ return own(p) && p.banco.loja === loja; }).length, totalCaixaCount: sales.length }];
-    if(posFora.length) summary.push({ ajuste: true, modalidade: 'Vendas POS desta loja recebidas na Cielo da ' + storeName(POS_STORE), banco: foraCents / 100, qtd: posFora.length });
-    if(posRecebidas.length){
-      var origem = uniqueSorted(posRecebidas.map(function(p){ return p.caixa.loja; })).sort(storeOrder).map(function(l){ return storeName(l) + ': ' + posRecebidas.filter(function(p){ return p.caixa.loja === l; }).length; }).join(' · ');
-      summary.push({ ajuste: true, modalidade: 'Vendas POS de outras lojas nesta Cielo (' + origem + ')', banco: -recebidasCents / 100, qtd: posRecebidas.length });
-    }
+    function porLoja(lista, campo){ return uniqueSorted(lista.map(function(p){ return p[campo].loja; })).sort(storeOrder).map(function(l){ return (campo === 'banco' ? maquininha(l) : storeName(l)) + ': ' + lista.filter(function(p){ return p[campo].loja === l; }).length; }).join(' · '); }
+    var summary = [{ modalidade: multi ? 'Caixa × ' + adquirente(loja) + ' · ' + storeName(loja) : 'Caixa × ' + adquirente(loja), caixa: caixaCents / 100, banco: poolCents / 100, batidos: pairs.matched.filter(function(p){ return own(p) && p.banco.loja === loja; }).length, totalCaixaCount: sales.length }];
+    if(posFora.length) summary.push({ ajuste: true, modalidade: 'Vendas POS desta loja recebidas em maquininha de outra loja (' + porLoja(posFora, 'banco') + ')', banco: foraCents / 100, qtd: posFora.length });
+    if(posRecebidas.length) summary.push({ ajuste: true, modalidade: 'Vendas POS de outras lojas nesta ' + adquirente(loja) + ' (' + porLoja(posRecebidas, 'caixa') + ')', banco: -recebidasCents / 100, qtd: posRecebidas.length });
     if(summary.length > 1) summary.push({ total: true, modalidade: 'Total separando as vendas POS', caixa: caixaCents / 100, banco: (poolCents + foraCents - recebidasCents) / 100, batidos: pairs.matched.filter(own).length, totalCaixaCount: sales.length });
-    if(viewPairs.posSemCielo.size) summary.push({ nota: true, modalidade: 'Vendas POS desta loja: ficam na Cielo da ' + storeName(POS_STORE) + ', que não foi enviada', caixa: sumValues(Array.from(viewPairs.posSemCielo)), qtd: viewPairs.posSemCielo.size });
+    if(viewPairs.posSemCielo.size) summary.push({ nota: true, modalidade: 'Vendas POS desta loja que podem estar em maquininha não enviada (' + uniqueSorted(Array.from(viewPairs.posSemCielo.values())).join('; ') + ')', caixa: sumValues(Array.from(viewPairs.posSemCielo.keys())), qtd: viewPairs.posSemCielo.size });
 
     // Lançamentos sem esta loja: o aviso de cobertura explica qual loja veio.
     var storeLaunches = launchLines.filter(function(l){ return l.loja === loja; });
@@ -1054,7 +1128,7 @@ function reconcileStores(caixa, cieloTx, launchLines){
 
   var semCielo = relStores.filter(function(l){ return !cieloStores.includes(l); }).map(function(loja){
     var sales = caixa.filter(function(s){ return s.loja === loja; });
-    return { loja: loja, nome: storeName(loja), vendas: sales.length, total: sumValues(sales), motivo: STORES[loja] && STORES[loja].semCielo || 'Cielo desta loja não enviada', posFora: linked.filter(function(p){ return p.caixa.loja === loja; }) };
+    return { loja: loja, nome: storeName(loja), vendas: sales.length, total: sumValues(sales), motivo: STORES[loja] && STORES[loja].semCielo || adquirente(loja) + ' desta loja não enviada', posFora: linked.filter(function(p){ return p.caixa.loja === loja; }) };
   });
   var posEntreLojas = linked.filter(function(p){ return p.caixa.loja !== p.banco.loja; }).map(function(p){
     var launch = launchOf(p.caixa);
@@ -1121,7 +1195,7 @@ function relatorioErrosOperacionais(views, semCielo, corrigida){
   function somarPendencia(t, p){ t.pendencias++; t.valorPendencias += cents(p.valorSistema != null ? p.valorSistema : p.valorCielo); }
   var lojas = views.map(function(v){
     var audit = v.cardAudit, caixas = new Map();
-    var loja = { loja: v.loja, nome: v.nome, datas: uniqueSorted(v.caixa.map(function(s){ return s.data; }).filter(Boolean)).map(formatDateBR),
+    var loja = { loja: v.loja, nome: v.nome, adquirente: adquirente(v.loja), datas: uniqueSorted(v.caixa.map(function(s){ return s.data; }).filter(Boolean)).map(formatDateBR),
       conferida: !!audit && !audit.blocked, motivo: '', caixas: [], pendenciasLoja: [], totais: zerado() };
     if(!audit) loja.motivo = 'Sem o relatório de Lançamentos de Cartão: bandeira, débito/crédito e parcelas não foram conferidos.';
     else if(audit.blocked) loja.motivo = 'Os Lançamentos de Cartão enviados são de outro dia ou de outra loja: bandeira, débito/crédito e parcelas não foram conferidos.';
@@ -1166,7 +1240,7 @@ function relatorioErrosOperacionais(views, semCielo, corrigida){
     return loja;
   });
   (semCielo || []).forEach(function(s){
-    lojas.push({ loja: s.loja, nome: s.nome, datas: [], conferida: false, motivo: s.motivo + ': não conferida.', caixas: [], pendenciasLoja: [], totais: zerado() });
+    lojas.push({ loja: s.loja, nome: s.nome, adquirente: adquirente(s.loja), datas: [], conferida: false, motivo: s.motivo + ': não conferida.', caixas: [], pendenciasLoja: [], totais: zerado() });
   });
   var totais = zerado();
   lojas.forEach(function(l){
@@ -1196,13 +1270,14 @@ function linhasPorTipo(vendas){
   return out;
 }
 
-function linhasPendencias(lista){
+function comAdquirente(texto, adq){ return adq && adq !== 'Cielo' ? texto.replace(/Cielo/g, adq) : texto; }
+function linhasPendencias(lista, adq){
   var out = [];
   Object.keys(PENDENCIAS_VALOR).forEach(function(tipo){
     var itens = lista.filter(function(p){ return p.tipo === tipo; });
     if(!itens.length) return;
     var soma = itens.reduce(function(s, p){ return s + cents(p.valorSistema != null ? p.valorSistema : p.valorCielo); }, 0);
-    var nome = PENDENCIAS_VALOR[tipo].curto;
+    var nome = comAdquirente(PENDENCIAS_VALOR[tipo].curto, adq);
     out.push(itens.length + ' ' + (itens.length > 1 ? nome.replace(/^venda/, 'vendas') : nome) + ' · ' + reaisTexto(soma) + ' (pendente, conferir)');
   });
   return out;
@@ -1227,12 +1302,12 @@ function textoErrosOperacionais(rel){
         L.push('• ' + plural(c.totais.erros, 'erro', 'erros') + ':');
         linhasPorTipo(c.vendas).forEach(function(t){ L.push('   – ' + t); });
       } else L.push('• Nenhum erro de cartão');
-      linhasPendencias(c.pendencias).forEach(function(t){ L.push('• ⚠ ' + t); });
+      linhasPendencias(c.pendencias, loja.adquirente).forEach(function(t){ L.push('• ⚠ ' + t); });
       L.push('');
     });
     var t = loja.totais;
     L.push('TOTAL DA ' + loja.nome.toUpperCase() + ': ' + (t.lancamentos ? plural(t.lancamentos, 'lançamento com erro', 'lançamentos com erro') + ' · ' + plural(t.erros, 'erro', 'erros') + ' · ' + reaisTexto(t.valor) : 'nenhum erro de cartão'));
-    linhasPendencias(loja.pendenciasLoja).forEach(function(x){ L.push('⚠ Mais ' + x); });
+    linhasPendencias(loja.pendenciasLoja, loja.adquirente).forEach(function(x){ L.push('⚠ Mais ' + x); });
     L.push('');
   });
   var g = rel.totais;
@@ -1249,8 +1324,8 @@ function planilhasErrosOperacionais(rel){
   function linhaResumo(loja, caixa, turno, vend, t, obs){
     return [loja.nome, loja.datas.join(', '), caixa, turno, vend, t.lancamentos, t.erros].concat(tipos.map(function(k){ return t.porTipo[k]; }), [r(t.valor), t.pendencias, r(t.valorPendencias), obs || '']);
   }
-  var porVenda = [['Loja', 'Data', 'Hora', 'Caixa', 'Turno', 'Vendedor', 'Registro', 'Valor da venda (R$)', 'Erro', 'O que aconteceu', 'Lançado no sistema', 'Na Cielo', 'Corrigida no sistema']];
-  var pendencias = [['Loja', 'Data', 'Hora', 'Caixa', 'Turno', 'Vendedor', 'Registro / NSU', 'Pendência', 'Valor no sistema (R$)', 'Valor na Cielo (R$)', 'O que conferir']];
+  var porVenda = [['Loja', 'Data', 'Hora', 'Caixa', 'Turno', 'Vendedor', 'Registro', 'Valor da venda (R$)', 'Erro', 'O que aconteceu', 'Lançado no sistema', 'Na maquininha (Cielo ou Sicredi)', 'Corrigida no sistema']];
+  var pendencias = [['Loja', 'Data', 'Hora', 'Caixa', 'Turno', 'Vendedor', 'Registro / NSU', 'Pendência', 'Valor no sistema (R$)', 'Valor na maquininha (R$)', 'O que conferir']];
   rel.lojas.forEach(function(loja){
     if(!loja.conferida){ resumo.push(linhaResumo(loja, '', '', '', loja.totais, loja.motivo)); return; }
     loja.caixas.forEach(function(c){
@@ -1261,14 +1336,14 @@ function planilhasErrosOperacionais(rel){
         });
       });
       c.pendencias.forEach(function(p){
-        pendencias.push([loja.nome, formatDateBR(p.data), p.hora, c.caixa, c.turno, p.vendedor, p.registro, PENDENCIAS_VALOR[p.tipo].titulo, p.valorSistema == null ? '' : p.valorSistema, p.valorCielo == null ? '' : p.valorCielo, PENDENCIAS_VALOR[p.tipo].explica]);
+        pendencias.push([loja.nome, formatDateBR(p.data), p.hora, c.caixa, c.turno, p.vendedor, p.registro, comAdquirente(PENDENCIAS_VALOR[p.tipo].titulo, loja.adquirente), p.valorSistema == null ? '' : p.valorSistema, p.valorCielo == null ? '' : p.valorCielo, PENDENCIAS_VALOR[p.tipo].explica]);
       });
     });
     loja.pendenciasLoja.forEach(function(p){
-      pendencias.push([loja.nome, p.data ? formatDateBR(p.data) : '', p.hora, '', '', '', p.registro, PENDENCIAS_VALOR[p.tipo].titulo, '', p.valorCielo, PENDENCIAS_VALOR[p.tipo].explica + (p.cielo ? ' Cielo: ' + p.cielo + '.' : '')]);
+      pendencias.push([loja.nome, p.data ? formatDateBR(p.data) : '', p.hora, '', '', '', p.registro, comAdquirente(PENDENCIAS_VALOR[p.tipo].titulo, loja.adquirente), '', p.valorCielo, PENDENCIAS_VALOR[p.tipo].explica + (p.cielo ? ' ' + loja.adquirente + ': ' + p.cielo + '.' : '')]);
     });
     var t = loja.totais;
-    resumo.push(linhaResumo(loja, 'TOTAL', '', '', t, loja.pendenciasLoja.length ? plural(loja.pendenciasLoja.length, 'venda', 'vendas') + ' na Cielo sem venda no sistema, sem caixa definido' : ''));
+    resumo.push(linhaResumo(loja, 'TOTAL', '', '', t, loja.pendenciasLoja.length ? plural(loja.pendenciasLoja.length, 'venda', 'vendas') + ' na ' + loja.adquirente + ' sem venda no sistema, sem caixa definido' : ''));
   });
   var g = rel.totais;
   resumo.push(['TOTAL DAS LOJAS', rel.datas.join(', '), '', '', '', g.lancamentos, g.erros].concat(tipos.map(function(k){ return g.porTipo[k]; }), [r(g.valor), g.pendencias, r(g.valorPendencias), '']));
@@ -1279,6 +1354,7 @@ function planilhasErrosOperacionais(rel){
   como.push(['Valor dos lançamentos com erro', 'Soma do valor das vendas com erro. O valor da venda está certo; o que está errado é o cartão lançado.']);
   como.push(['Caixa e turno', 'Vêm da coluna Cx/Tu da Relação de Vendas (ex.: 3/1 = caixa 3, turno 1). Vendedor = código do vendedor na mesma linha.']);
   como.push(['Quando conta como erro', 'Só quando a venda foi ligada à Cielo com segurança (mesmo valor e horário próximo, ou POS no tempo da entrega). Sem esse vínculo, a venda aparece como pendência, não como erro.']);
+  como.push(['Cielo ou Sicredi', 'A Loja 2 recebe pela maquininha Sicredi; as demais, pela Cielo. Nos textos da Loja 2, onde se lê Cielo, vale Sicredi. A POS da Loja 4 pode cair na Sicredi da Loja 2, e a POS das outras lojas, na Cielo da Loja 5.']);
   como.push(['O que fica de fora', 'Apontamentos do relatório ou do cadastro, como linha repetida nos Lançamentos, registro repetido na Relação ou venda sem lançamento interno. Eles continuam na aba Detalhes dos cartões de cada loja.']);
   return [
     { nome: 'Resumo por caixa', linhas: resumo, colunas: [10, 12, 7, 7, 14, 12, 10, 12, 14, 12, 14, 16, 12, 16, 40] },
@@ -1755,7 +1831,16 @@ async function handleIncomingFiles(files){
         var type2 = await detectXlsxType(file);
         if(type2 === 'cielo'){
           if(state.files.sicredi.length > 0) showToast('Use somente um comparativo por vez: Cielo ou Extrato PIX.', true);
-          else assignFile('cielo', file);
+          else {
+            // Relatório da maquininha Sicredi (Loja 2): mostra a loja no quadro, como na Cielo em PDF.
+            var matrizMaq = sheetToMatrix(await readWorkbook(file), 0);
+            if(isSicrediCartaoMatrix(matrizMaq)){
+              var lojasSicredi = uniqueSorted(parseSicrediCartaoMatrix(matrizMaq).map(function(t){ return t.estabelecimento; }))
+                .map(function(e){ var l = storeByEstablishment(e); return l ? storeName(l) + ' (Sicredi)' : 'Estab. ' + e; });
+              warnRepeatedCieloStore(file, lojasSicredi);
+            }
+            assignFile('cielo', file);
+          }
         } else if(type2 === 'sicredi'){
           if(state.files.cielo.length > 0 || state.files.lancamentos.length > 0) showToast('Remova os arquivos de cartões para usar o extrato PIX.', true);
           else if(state.files.caixa.length > 0 && !relacaoPixEnviada()) showToast('A Relação de Vendas enviada é de cartão magnético. Para o PIX, envie a Relação emitida com Forma Pagto. CARTEIRA DIGITAL.', true);
@@ -2485,22 +2570,22 @@ function renderStoresOverview(){
   var posTotal = sumValues(m.posEntreLojas.map(function(p){ return p.banco; }));
   var metrics = [
     ['Relação · lojas conciliadas', fmtBRL(relCents / 100), salesCount + ' vendas em ' + views.length + ' loja(s)'],
-    ['Cielo · ' + views.length + ' extrato(s)', fmtBRL(sumValues(m.cielo)), m.cielo.length + ' vendas aprovadas'],
-    ['POS na Cielo da ' + storeName(POS_STORE), fmtBRL(posTotal), m.posEntreLojas.length + ' pagamento(s) de outras lojas']
+    ['Maquininhas · ' + views.length + ' relatório(s)', fmtBRL(sumValues(m.cielo)), m.cielo.length + ' vendas aprovadas (Cielo e Sicredi)'],
+    ['POS na maquininha de outra loja', fmtBRL(posTotal), m.posEntreLojas.length + ' pagamento(s) de outras lojas']
   ];
   document.getElementById('storesMetrics').innerHTML = metrics.map(function(x){ return '<div class="metric-card"><div class="m-label">' + escapeHtml(x[0]) + '</div><div class="m-value">' + x[1] + '</div><div class="m-sub">' + escapeHtml(x[2]) + '</div></div>'; }).join('')
     + '<div class="metric-card status"><div class="m-label">Status geral</div><div class="m-value"><span class="status-badge ' + status[0] + '">' + status[1] + '</span></div><div class="m-sub">' + escapeHtml(status[2]) + '</div></div>';
 
-  var posStoreSent = m.cieloStores.includes(POS_STORE);
+  var posStoreSent = Object.keys(POS_ROTAS).every(function(l){ return m.cieloStores.includes(l); });
   document.getElementById('posCount').textContent = m.posEntreLojas.length ? m.posEntreLojas.length + ' pagamento(s) · ' + fmtBRL(posTotal) : '';
   document.getElementById('posEmpty').hidden = m.posEntreLojas.length > 0;
-  document.getElementById('posEmptyNote').textContent = posStoreSent ? 'As vendas POS das outras lojas foram encontradas na Cielo da própria loja ou não houve vendas POS.' : 'A Cielo da ' + storeName(POS_STORE) + ' não foi enviada; as vendas POS das outras lojas ficam como pendência na loja de origem.';
+  document.getElementById('posEmptyNote').textContent = posStoreSent ? 'As vendas POS foram encontradas na maquininha da própria loja ou não houve vendas POS.' : 'Faltou ' + listaE(Object.keys(POS_ROTAS).filter(function(l){ return !m.cieloStores.includes(l); }).map(maquininha)) + '; as vendas POS que podem estar nela ficam como "não enviada" na loja de origem.';
   document.getElementById('posBody').innerHTML = m.posEntreLojas.map(function(p){
     var issues = (p.valorDivergente ? ['Valor divergente'] : []).concat(p.diferencas);
     var launch = p.launch;
     return '<tr class="' + (issues.length ? 'audit-pending' : '') + '"><td><strong>' + escapeHtml(storeName(p.caixa.loja)) + '</strong><small>Registro ' + escapeHtml(p.caixa.registro || '—') + '</small></td>'
       + '<td class="mono">' + formatDateBR(p.caixa.data) + ' · ' + escapeHtml(p.caixa.hora || '—') + responsibilityMeta(p.caixa) + '</td>'
-      + '<td>Cielo da ' + escapeHtml(storeName(p.banco.loja)) + '<small>' + escapeHtml(p.banco.hora || '—') + ' · ' + escapeHtml(deliveryGapText(p.caixa, p.banco)) + '</small></td>'
+      + '<td>' + escapeHtml(maquininha(p.banco.loja)) + '<small>' + escapeHtml(p.banco.hora || '—') + ' · ' + escapeHtml(deliveryGapText(p.caixa, p.banco)) + '</small></td>'
       + '<td class="num">' + fmtBRL(p.caixa.valor) + (p.valorDivergente ? '<small>Cielo ' + fmtBRL(p.banco.valor) + '</small>' : '') + '</td>'
       + '<td>' + (launch ? escapeHtml(launch.descricao.replace(/^\d+\s*-\s*/, '')) + '<small>' + (launch.parcelas || '—') + 'x · ' + escapeHtml(MODAL_LABEL[launch.modalidade] || 'Não identificado') + '</small>' : '<span class="muted">Sem lançamento</span>') + '</td>'
       + '<td>' + escapeHtml(p.banco.bandeira || 'Não identificada') + '<small>' + escapeHtml(MODAL_LABEL[p.banco.modalidade] || 'Não identificado') + ' · ' + (p.banco.parcelas || '—') + 'x</small></td>'
@@ -2525,6 +2610,7 @@ function renderErrosOperacionais(){
     + '<div><b>Caixa e turno</b>Vêm da coluna Cx/Tu da Relação de Vendas: 3/1 = caixa 3, turno 1. Os vendedores são os códigos das vendas com erro ou pendência.</div>'
     + '<div><b>Lançamento com erro × erros</b>Uma venda lançada com bandeira e débito/crédito errados é 1 lançamento com 2 erros. O valor é o da venda; o que está errado é o cartão lançado.</div>'
     + '<div><b>Quando conta como erro</b>Só quando a venda foi ligada à Cielo com segurança (valor e horário próximo, ou POS no tempo da entrega). Sem esse vínculo, ela vira pendência.</div>'
+    + '<div><b>Cielo ou Sicredi</b>A Loja 2 recebe pela maquininha Sicredi; as demais, pela Cielo. A POS da Loja 4 pode cair na Sicredi da Loja 2, e a POS das outras lojas, na Cielo da Loja 5.</div>'
     + '<div><b>O que fica de fora</b>Linha repetida nos Lançamentos, registro repetido e venda sem lançamento interno são apontamentos de relatório: continuam na aba Detalhes dos cartões de cada loja.</div>';
   document.getElementById('errosLojas').innerHTML = rel.lojas.map(function(loja, i){
     var head = '<div class="erros-loja-head"><h3>' + escapeHtml(loja.nome) + (loja.datas.length ? ' – ' + escapeHtml(loja.datas.join(', ')) : '') + '</h3>'
@@ -2537,21 +2623,21 @@ function renderErrosOperacionais(){
         itens.push('<li>' + plural(c.totais.lancamentos, 'lançamento de cartão com erro', 'lançamentos de cartão com erro') + ' · ' + reaisTexto(c.totais.valor) + '</li>');
         itens.push('<li>' + plural(c.totais.erros, 'erro', 'erros') + ':<ul>' + linhasPorTipo(c.vendas).map(function(t){ return '<li>' + escapeHtml(t) + '</li>'; }).join('') + '</ul></li>');
       } else itens.push('<li>Nenhum erro de cartão</li>');
-      linhasPendencias(c.pendencias).forEach(function(t){ itens.push('<li class="erros-pend">⚠ ' + escapeHtml(t) + '</li>'); });
+      linhasPendencias(c.pendencias, loja.adquirente).forEach(function(t){ itens.push('<li class="erros-pend">⚠ ' + escapeHtml(t) + '</li>'); });
       var linhas = c.vendas.map(function(v){
         return '<tr><td>' + escapeHtml(v.hora) + '<small>Reg. ' + escapeHtml(v.registro) + '</small></td><td>' + escapeHtml(v.vendedor || '—') + '</td><td class="num">' + fmtBRL(v.valor) + '</td>'
-          + '<td>' + v.erros.map(function(e){ return escapeHtml(e.detalhe.charAt(0).toUpperCase() + e.detalhe.slice(1)); }).join('<br>') + '<small>Sistema: ' + escapeHtml(v.lancado) + '<br>Cielo: ' + escapeHtml(v.cielo) + '</small></td>'
+          + '<td>' + v.erros.map(function(e){ return escapeHtml(e.detalhe.charAt(0).toUpperCase() + e.detalhe.slice(1)); }).join('<br>') + '<small>Sistema: ' + escapeHtml(v.lancado) + '<br>' + escapeHtml(loja.adquirente) + ': ' + escapeHtml(v.cielo) + '</small></td>'
           + '<td>' + (v.corrigida ? '✓' : '') + '</td></tr>';
       }).concat(c.pendencias.map(function(p){
         return '<tr class="erros-pend"><td>' + escapeHtml(p.hora) + '<small>Reg. ' + escapeHtml(p.registro) + '</small></td><td>' + escapeHtml(p.vendedor || '—') + '</td><td class="num">' + fmtBRL(p.valorSistema) + '</td>'
-          + '<td>⚠ ' + escapeHtml(PENDENCIAS_VALOR[p.tipo].titulo) + (p.valorCielo != null ? '<small>Na Cielo: ' + fmtBRL(p.valorCielo) + '</small>' : '') + '</td><td></td></tr>';
+          + '<td>⚠ ' + escapeHtml(comAdquirente(PENDENCIAS_VALOR[p.tipo].titulo, loja.adquirente)) + (p.valorCielo != null ? '<small>Na ' + escapeHtml(loja.adquirente) + ': ' + fmtBRL(p.valorCielo) + '</small>' : '') + '</td><td></td></tr>';
       }));
       return '<div class="erros-caixa"><h4>' + escapeHtml(tituloCaixa(c)) + '</h4><ul>' + itens.join('') + '</ul>'
         + '<details><summary>Ver as vendas (' + linhas.length + ')</summary><table class="erros-vendas"><thead><tr><th>Hora</th><th>Vend.</th><th class="num">Valor</th><th>O que aconteceu</th><th title="Marcada como corrigida na conferência por venda">Corr.</th></tr></thead><tbody>' + linhas.join('') + '</tbody></table></details></div>';
     }).join('');
     var t = loja.totais;
     var total = '<div class="erros-total">TOTAL DA ' + escapeHtml(loja.nome.toUpperCase()) + ': ' + (t.lancamentos ? plural(t.lancamentos, 'lançamento com erro', 'lançamentos com erro') + ' · ' + plural(t.erros, 'erro', 'erros') + ' · ' + reaisTexto(t.valor) : 'nenhum erro de cartão')
-      + linhasPendencias(loja.pendenciasLoja).map(function(x){ return '<span class="erros-pend">⚠ Mais ' + escapeHtml(x) + '</span>'; }).join('') + '</div>';
+      + linhasPendencias(loja.pendenciasLoja, loja.adquirente).map(function(x){ return '<span class="erros-pend">⚠ Mais ' + escapeHtml(x) + '</span>'; }).join('') + '</div>';
     return '<div class="panel erros-loja">' + head + caixas + total + '</div>';
   }).join('');
 }
@@ -2614,6 +2700,9 @@ function renderResults(keepTab){
   document.getElementById('mCaixaSub').textContent = caixa.length + ' lançamentos';
   document.getElementById('mSicredi').textContent = fmtBRL(sicredi.reduce(function(s,t){ return s+t.valor; },0));
   document.getElementById('mSicrediSub').textContent = sicredi.length + ' lançamentos';
+  var adqView = view ? adquirente(view.loja) : 'Cielo';
+  document.getElementById('mCieloLabel').textContent = 'Total ' + adqView;
+  document.getElementById('cardAuditBankHead').textContent = 'Na ' + adqView;
   document.getElementById('mCielo').textContent = fmtBRL(cielo.reduce(function(s,t){ return s+t.valor; },0));
   document.getElementById('mCieloSub').textContent = cielo.length + ' lançamentos';
 
@@ -2628,7 +2717,7 @@ function renderResults(keepTab){
     statusEl.className = 'status-badge bad';
     statusSub.textContent = state.divergences.length + ' pendência(s) encontrada(s)';
   }
-  if(view && view.posFora.length && state.divergences.length === 0) statusSub.textContent = 'Todas batidas; ' + view.posFora.length + ' venda(s) POS recebida(s) na Cielo da ' + storeName(POS_STORE);
+  if(view && view.posFora.length && state.divergences.length === 0) statusSub.textContent = 'Todas batidas; ' + view.posFora.length + ' venda(s) POS recebida(s) na maquininha de outra loja';
   if(state.cardAudit && state.cardAudit.blocked){
     statusEl.textContent = 'Reenviar lançamentos';
     statusEl.className = 'status-badge review';
@@ -2696,10 +2785,10 @@ function renderResults(keepTab){
 
   // Source compare
   var comparativo = cielo.length ? cielo : sicredi;
-  var comparativoNome = cielo.length ? 'Cielo' + (storePrefix ? ' · ' + view.nome : '') : 'Extrato PIX';
+  var comparativoNome = cielo.length ? (view ? adquirente(view.loja) : 'Cielo') + (storePrefix ? ' · ' + view.nome : '') : 'Extrato PIX';
   document.getElementById('sourceBTitle').textContent = 'B · ' + comparativoNome;
   document.getElementById('sourceBNote').textContent = cielo.length
-    ? 'Vendas aprovadas da Cielo. O cruzamento usa data, valor e proximidade de horário; os pares são os mesmos da conciliação. Sem vínculo único, a venda fica sem correspondência.' + (view && (view.posFora.length || view.posRecebidas.length) ? ' Vendas POS aparecem com a etiqueta da outra loja: a Cielo da ' + storeName(POS_STORE) + ' recebe as vendas POS de todas as lojas.' : '')
+    ? 'Vendas aprovadas da ' + (view ? adquirente(view.loja) : 'Cielo') + '. O cruzamento usa data, valor e proximidade de horário; os pares são os mesmos da conciliação. Sem vínculo único, a venda fica sem correspondência.' + (view && (view.posFora.length || view.posRecebidas.length) ? ' Vendas POS aparecem com a etiqueta da outra loja: a Cielo da Loja 5 recebe as vendas POS das lojas, e a Sicredi da Loja 2 também recebe as da Loja 4.' : '')
     : 'Somente lançamentos "RECEBIMENTO PIX" extraídos da planilha. Valores iguais ficam na mesma linha do Caixa.';
 
   function escapeHtml(value){
@@ -2818,7 +2907,7 @@ function renderCardAudit(){
   var integrityOK = audit.internalCount === state.parsed.caixa.length && audit.groups.length === state.parsed.caixa.length && !rows.some(function(r){ return r.issues.some(function(i){ return /internas|interno|registro|Relação|cadastro|faixa|repetida|dois cartões/.test(i); }); });
   var outside = audit.coverage && audit.coverage.foraDoPeriodo.length ? ' Lançamentos com data fora da Relação: ' + formatDateList(audit.coverage.foraDoPeriodo) + '.' : '';
   var view = state.currentView, posNote = '';
-  if(view && view.posFora.length) posNote += ' ' + view.posFora.length + ' venda(s) POS desta loja foram conferidas na Cielo da ' + storeName(POS_STORE) + ' (' + fmtBRL(pairsTotal(view.posFora)) + ').';
+  if(view && view.posFora.length) posNote += ' ' + view.posFora.length + ' venda(s) POS desta loja foram conferidas na maquininha de outra loja (' + fmtBRL(pairsTotal(view.posFora)) + ').';
   if(view && view.posRecebidas.length) posNote += ' A Cielo desta loja tem ' + view.posRecebidas.length + ' venda(s) POS de outras lojas (' + posOrigins(view.posRecebidas) + '), conferidas na aba de cada loja.';
   var banner = document.getElementById('cardIntegrity');
   banner.className = 'integrity-banner ' + (integrityOK ? 'good' : 'warn');
@@ -2984,7 +3073,7 @@ function badgeFor(tipo){
   if(tipo === 'ausente_banco') return '<span class="badge b-red"><span class="badge-dot"></span>Ausente no banco</span>';
   if(tipo === 'valor_divergente') return '<span class="badge b-amber"><span class="badge-dot"></span>Valor divergente</span>';
   if(tipo === 'sobra_banco') return '<span class="badge b-blue"><span class="badge-dot"></span>Sobra no banco</span>';
-  if(tipo === 'pos_sem_cielo') return '<span class="badge b-gray" title="Venda POS: o pagamento cai na Cielo da ' + storeName(POS_STORE) + ', que não foi enviada"><span class="badge-dot"></span>POS · Cielo da ' + storeName(POS_STORE) + ' não enviada</span>';
+  if(tipo === 'pos_sem_cielo') return '<span class="badge b-gray" title="Venda POS: o pagamento pode estar na maquininha de outra loja, que não foi enviada"><span class="badge-dot"></span>POS · maquininha de outra loja não enviada</span>';
   if(tipo === 'nao_identificado') return '<span class="badge b-gray"><span class="badge-dot"></span>Não identificado</span>';
   return tipo;
 }
@@ -2995,7 +3084,7 @@ function badgeFor(tipo){
 function divergenceTypeLabel(tipo){
   if(tipo === 'ausente_banco') return 'Ausente no banco/adquirente';
   if(tipo === 'valor_divergente') return 'Valor divergente';
-  if(tipo === 'pos_sem_cielo') return 'Venda POS: Cielo da ' + storeName(POS_STORE) + ' não enviada';
+  if(tipo === 'pos_sem_cielo') return 'Venda POS: maquininha de outra loja não enviada';
   return 'Sobra no banco/adquirente';
 }
 

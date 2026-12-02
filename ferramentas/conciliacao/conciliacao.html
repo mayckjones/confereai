@@ -13,7 +13,7 @@
     </div>
     <h3>Arraste os arquivos aqui</h3>
     <p>ou <span class="browse">clique para selecionar</span>. Identificamos cada relatório automaticamente: cartão ou PIX.</p>
-    <p class="dz-extra"><strong>Cartão:</strong> Relação de Vendas + Cielo. Quer conferir também os cartões? Acrescente os Lançamentos de Cartão Magnético. Várias lojas de uma vez: Relação e Lançamentos com todas as lojas + a Cielo de cada loja (1, 3, 4 e 5).</p>
+    <p class="dz-extra"><strong>Cartão:</strong> Relação de Vendas + Cielo. Quer conferir também os cartões? Acrescente os Lançamentos de Cartão Magnético. Várias lojas de uma vez: Relação e Lançamentos com todas as lojas + a Cielo das lojas 1, 3, 4 e 5 + a Sicredi da loja 2 (relatório de vendas em Excel, que também traz as vendas da Loja 4 na maquininha da Loja 2).</p>
     <p class="dz-extra"><strong>PIX:</strong> Relação de Vendas emitida com Forma Pagto. CARTEIRA DIGITAL + os extratos Sicredi (.xls) das Lojas 1, 2, 3 e 5. A Loja 4 recebe na conta da Loja 2. Cada extrato é reconhecido pela conta.</p>
     <input id="fileInput" type="file" accept=".pdf,.xls,.xlsx" multiple hidden>
   </div>
@@ -40,7 +40,7 @@
     <div class="file-slot cielo empty" id="slot-cielo">
       <div class="fs-icon">XLSX</div>
       <div class="fs-body">
-        <div class="fs-label">Relatório Cielo</div>
+        <div class="fs-label">Maquininhas · Cielo e Sicredi</div>
         <div class="fs-name">Nenhum arquivo</div>
         <div class="fs-status">Aguardando envio</div>
       </div>
@@ -52,7 +52,7 @@
     <div class="detail-upload-copy"><span class="detail-eyebrow">CONFERÊNCIA ADICIONAL</span><h3>Um relatório a mais. Uma visão mais completa.</h3><p>Confira como a farmácia registrou a bandeira, o débito ou crédito e as parcelas de cada venda.</p></div>
     <div class="file-slot lancamentos empty" id="slot-lancamentos">
       <div class="fs-icon">PDF</div>
-      <div class="fs-body"><div class="fs-label">Lançamentos de Cartão Magnético <span class="optional-label">Opcional</span></div><div class="fs-name">Nenhum arquivo</div><div class="fs-status">Adicione para detalhar a conciliação Cielo</div></div>
+      <div class="fs-body"><div class="fs-label">Lançamentos de Cartão Magnético <span class="optional-label">Opcional</span></div><div class="fs-name">Nenhum arquivo</div><div class="fs-status">Adicione para detalhar a conciliação dos cartões</div></div>
       <button class="fs-remove" data-slot="lancamentos" title="Remover lançamentos" style="display:none;">✕</button>
       <button class="btn btn-ghost" id="btnAddDetails">Adicionar</button>
     </div>
@@ -71,7 +71,7 @@
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3 4v5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       Limpar / Nova conciliação
     </button>
-    <span class="hint-msg" id="processHint">Envie o relatório de Caixa e um relatório Cielo ou extrato PIX.</span>
+    <span class="hint-msg" id="processHint">Envie o relatório de Caixa e os relatórios das maquininhas (Cielo/Sicredi) ou o extrato PIX.</span>
   </div>
 
   <!-- RESULTS -->
@@ -268,7 +268,7 @@
       <div class="metrics metrics-4" id="storesMetrics"></div>
       <div class="section-head">
         <h2>3. Conciliação por loja</h2>
-        <span class="sub">Cada loja com a própria Cielo · vendas POS na Cielo da Loja 5</span>
+        <span class="sub">Cada loja com a própria maquininha (Loja 2: Sicredi) · vendas POS na maquininha de outra loja</span>
       </div>
       <div class="panel">
         <div class="table-scroll">
@@ -277,8 +277,8 @@
               <tr>
                 <th>Loja</th>
                 <th class="num">Relação</th>
-                <th class="num">Cielo da loja</th>
-                <th class="num">POS na Cielo da Loja 5</th>
+                <th class="num">Maquininha da loja</th>
+                <th class="num">POS na maquininha de outra loja</th>
                 <th class="num">POS de outras lojas</th>
                 <th class="num">Diferença final</th>
                 <th>Situação</th>
@@ -288,10 +288,10 @@
             <tfoot id="storesFoot"></tfoot>
           </table>
         </div>
-        <div class="source-note">Diferença final = (Cielo da loja + vendas POS da loja na Cielo da Loja 5 − vendas POS de outras lojas na Cielo da loja) − Relação. Positivo: sobra na Cielo; negativo: falta na Cielo. Clique no nome da loja para ver os detalhes.</div>
+        <div class="source-note">Diferença final = (maquininha da loja + vendas POS da loja na maquininha de outra loja − vendas POS de outras lojas na maquininha da loja) − Relação. Positivo: sobra na maquininha; negativo: falta na maquininha. A POS das lojas cai na Cielo da Loja 5; a POS da Loja 4 também pode cair na Sicredi da Loja 2. Clique no nome da loja para ver os detalhes.</div>
       </div>
       <div class="section-head">
-        <h2>4. Vendas POS que caíram na Cielo da Loja 5</h2>
+        <h2>4. Vendas POS que caíram na maquininha de outra loja</h2>
         <span class="sub" id="posCount"></span>
       </div>
       <div class="panel">
@@ -301,18 +301,18 @@
               <tr>
                 <th>Loja da venda</th>
                 <th>Venda no caixa</th>
-                <th>Na Cielo</th>
+                <th>Na maquininha</th>
                 <th class="num">Valor</th>
                 <th>No sistema</th>
-                <th>Na Cielo</th>
+                <th>Na maquininha</th>
                 <th>Conferência</th>
               </tr>
             </thead>
             <tbody id="posBody"></tbody>
           </table>
         </div>
-        <div class="empty-state" id="posEmpty" hidden><h4>Nenhuma venda POS de outra loja na Cielo da Loja 5</h4><p id="posEmptyNote">Todas as vendas foram encontradas na Cielo da própria loja.</p></div>
-        <div class="source-note">Na POS, o entregador passa o cartão no cliente e o caixa finaliza a venda depois. Por isso a Cielo registra antes do caixa; essa diferença de horário é o tempo da entrega (até 3 horas).</div>
+        <div class="empty-state" id="posEmpty" hidden><h4>Nenhuma venda POS na maquininha de outra loja</h4><p id="posEmptyNote">Todas as vendas foram encontradas na Cielo da própria loja.</p></div>
+        <div class="source-note">Na POS, o entregador passa o cartão no cliente e o caixa finaliza a venda depois. Por isso a maquininha registra antes do caixa; essa diferença de horário é o tempo da entrega (até 3 horas).</div>
       </div>
       <div class="section-head erros-head">
         <h2>5. Erros operacionais de cartão</h2>
@@ -355,7 +355,7 @@
         <div class="m-sub" id="mSicrediSub">0 lançamentos</div>
       </div>
       <div class="metric-card">
-        <div class="m-label">Total Cielo</div>
+        <div class="m-label" id="mCieloLabel">Total Cielo</div>
         <div class="m-value" id="mCielo">R$ 0,00</div>
         <div class="m-sub" id="mCieloSub">0 lançamentos</div>
       </div>
@@ -441,7 +441,7 @@
           <span class="legend-warning"><i aria-hidden="true"></i> Nos dados do cartão, âmbar destaca o campo divergente. Os demais ficam em cinza.</span>
           <span class="legend-check"><i aria-hidden="true"></i> Marque a venda depois de corrigi-la no sistema. O registro da última marcada fica em destaque. As marcações ficam salvas neste navegador.</span>
         </div>
-        <div class="table-scroll"><table class="card-audit-table"><thead><tr><th>Venda / registro</th><th class="num">Valor bruto</th><th>No sistema</th><th>Na Cielo</th><th>Conferência</th></tr></thead><tbody id="cardAuditBody"></tbody></table></div>
+        <div class="table-scroll"><table class="card-audit-table"><thead><tr><th>Venda / registro</th><th class="num">Valor bruto</th><th>No sistema</th><th id="cardAuditBankHead">Na Cielo</th><th>Conferência</th></tr></thead><tbody id="cardAuditBody"></tbody></table></div>
         <div class="empty-state" id="cardEmpty" hidden><h4>Nenhuma venda neste filtro</h4><p>Experimente visualizar todas as vendas ou ajustar a busca.</p></div>
         <div class="source-note">Bandeira, modalidade e parcelas são comparadas com a Cielo somente quando a venda tem vínculo seguro. A incompatibilidade entre as parcelas da venda e o cartão selecionado no sistema também é destacada. Valores iguais com horário distante exigem conferência do comprovante. Débito pré-pago é comparado como débito.</div>
       </div>
