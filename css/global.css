@@ -784,3 +784,92 @@ body:has(.overlay.show) #app-content {
   color: var(--gray-500);
   margin-top: 2px;
 }
+/* ---------- CELULAR ----------
+   O botão de tema sobe para o canto do cartão da logo, e o menu vira uma faixa
+   de abas (ícone em cima, nome curto embaixo) com a largura toda da tela,
+   sem rolagem para o lado. */
+@media (max-width: 640px) {
+  .app {
+    padding: 16px 16px 64px;
+  }
+
+  .app-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    margin-bottom: 20px;
+  }
+
+  .topbar {
+    grid-row: 1;
+    grid-column: 1;
+    padding: 16px 18px;
+    border-radius: 16px;
+  }
+
+  .brand-logo {
+    width: min(230px, calc(100% - 72px));
+  }
+
+  /* O cartão branco do menu passa para a própria faixa de abas. */
+  .sub-nav {
+    display: contents;
+  }
+
+  .topbar-right {
+    grid-row: 1;
+    grid-column: 1;
+    justify-self: end;
+    align-self: center;
+    margin-right: 16px;
+    z-index: 2;
+  }
+
+  .topbar-nav {
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+    padding: 6px;
+    background: var(--card-bg);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    border: 1px solid var(--gray-100);
+  }
+
+  .topbar-nav-btn {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    min-height: 52px;
+    padding: 7px 2px;
+    font-size: 11px;
+    line-height: 1.15;
+    letter-spacing: -.1px;
+    text-align: center;
+  }
+
+  .topbar-nav-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .topbar-nav-btn > span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nav-extra {
+    display: none;
+  }
+
+  .section-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    margin-top: 26px;
+  }
+}
