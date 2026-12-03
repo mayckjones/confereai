@@ -578,7 +578,6 @@ function recalcular(){
     return '<option' + (c === alvo ? ' selected' : '') + '>' + esc(c) + '</option>';
   }).join('');
   el('precResults').hidden = !S.linhas.length;
-  el('precHow').hidden = !!S.linhas.length;
   if(S.linhas.length){ renderResumo(); renderTabela(); } else { renderEtiquetas(); }
 }
 

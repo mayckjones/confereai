@@ -47,8 +47,6 @@
 .tool-precificacao .prec-frow .x:hover{ background:var(--red-bg); color:var(--red); }
 
 .tool-precificacao .prec-warn{ margin-top:14px; padding:12px 14px; border-radius:var(--radius); background:var(--amber-bg); color:var(--amber); font-size:13px; line-height:1.6; }
-.tool-precificacao .prec-how{ margin-top:14px; padding:16px 18px; border-radius:var(--radius); border:1px solid var(--gray-100); background:var(--card-bg); font-size:13px; line-height:1.6; color:var(--gray-700); }
-.tool-precificacao .prec-how ol{ margin:8px 0 0; padding-left:20px; }
 
 /* ---------- CAMPOS ---------- */
 .tool-precificacao select,
