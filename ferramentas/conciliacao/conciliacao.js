@@ -1384,9 +1384,11 @@ var PIX_TOLERANCIA_CENTAVOS = 5;
 // Casamento "provável": só depois das regras exatas, com horário compatível e Pix maior
 // que a venda. O extrato não traz hora: o horário do Pix é estimado pela posição da linha
 // entre Pix já casados sem dúvida (valor único na conta, venda de balcão).
-var PIX_PROVAVEL_DELIVERY_CENTAVOS = 300;   // delivery: cliente pagou até R$ 3,00 a mais
+var PIX_PROVAVEL_DELIVERY_CENTAVOS = 300;   // delivery: cliente pagou até R$ 3,00 a mais...
+var PIX_PROVAVEL_DELIVERY_PERCENTUAL = 2;   // ...ou até 2% da venda, o que for maior (pedido grande)
 var PIX_PROVAVEL_BALCAO_CENTAVOS = 50;      // balcão: até R$ 0,50 a mais
 var PIX_JANELA_BALCAO_MIN = 20;             // balcão: Pix até 20 min fora da janela estimada
+var PIX_PONTA_BALCAO_MIN = 90;              // balcão no começo/fim do dia (referência de um lado só): até 1 h 30
 var PIX_DELIVERY_ANTES_MIN = 180;           // delivery: Pix pago até 3 h antes do registro
 var PIX_DELIVERY_DEPOIS_MIN = 60;           // delivery: ou até 1 h depois
 var PIX_STATUS = {
@@ -1675,9 +1677,15 @@ function conciliarPix(relacao, extratos){
         if(j.de === null && j.ate === null) return null;
         if(j.ate !== null && j.ate < min - PIX_DELIVERY_ANTES_MIN) return null;
         if(j.de !== null && j.de > min + PIX_DELIVERY_DEPOIS_MIN) return null;
-      } else {
-        if(j.de === null || j.ate === null || distancia(min, j) > PIX_JANELA_BALCAO_MIN) return null;
-      }
+      } else if(j.de !== null && j.ate !== null){
+        if(distancia(min, j) > PIX_JANELA_BALCAO_MIN) return null;
+      } else if(j.de !== null){
+        // Fim do dia: o Pix veio depois da última referência; a venda tem de estar logo depois dela.
+        if(min < j.de - PIX_JANELA_BALCAO_MIN || min > j.de + PIX_PONTA_BALCAO_MIN) return null;
+      } else if(j.ate !== null){
+        // Começo do dia: o Pix veio antes da primeira referência.
+        if(min > j.ate + PIX_JANELA_BALCAO_MIN || min < j.ate - PIX_PONTA_BALCAO_MIN) return null;
+      } else return null;
       pior = Math.max(pior, distancia(min, j));
     }
     return pior;
@@ -1743,15 +1751,16 @@ function conciliarPix(relacao, extratos){
     if(opcoes.length){ opcoes[0].p.venda = venda; venda.pix = [opcoes[0].p]; venda.etapa = 'foraDaRegra'; }
   });
 
-  // 3) Provável: Pix maior que a venda (delivery até R$ 3,00; balcão até R$ 0,50), na conta
-  // da loja ou, se delivery, na conta do delivery. Um Pix ou dois do mesmo pagador.
+  // 3) Provável: Pix maior que a venda (delivery até R$ 3,00 ou 2%; balcão até R$ 0,50), na conta
+  // da loja ou na da POS da Loja 5 (que também passa vendas de outras lojas). Um Pix, ou dois
+  // do mesmo pagador no delivery.
   // Todos os candidatos competem juntos; ganha o de horário mais próximo, depois o de menor diferença.
   var candidatos = [];
   vendas.forEach(function(venda){
     if(venda.pix.length || !venda.conta) return;
-    var limite = venda.delivery ? PIX_PROVAVEL_DELIVERY_CENTAVOS : PIX_PROVAVEL_BALCAO_CENTAVOS;
+    var limite = venda.delivery ? Math.max(PIX_PROVAVEL_DELIVERY_CENTAVOS, Math.round(venda.centavos * PIX_PROVAVEL_DELIVERY_PERCENTUAL / 100)) : PIX_PROVAVEL_BALCAO_CENTAVOS;
     var contas = [venda.conta];
-    if(venda.delivery && venda.conta !== PIX_CONTA_DELIVERY) contas.push(PIX_CONTA_DELIVERY);
+    if(venda.conta !== PIX_CONTA_DELIVERY) contas.push(PIX_CONTA_DELIVERY);
     contas.forEach(function(conta){
       var lista = livres(conta, venda.data);
       function testa(ps){

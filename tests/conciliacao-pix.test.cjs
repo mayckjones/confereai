@@ -178,9 +178,11 @@ test('centavos: 0,05 entra; 0,06 não; dois Pix de pagadores diferentes não som
     ['05/11/2026', '11111111111 CLIENTE A', 10.05], ['05/11/2026', '22222222222 CLIENTE B', 20.06],
     ['05/11/2026', '33333333333 CLIENTE C', 15], ['05/11/2026', '44444444444 CLIENTE D', 15]
   ])]);
-  assert.deepEqual(plain(r.vendas.map(v => v.status)), [S.diferenca, S.naoEncontrado, S.naoEncontrado]);
+  // 0,06 não entra pela regra dos centavos; como o Pix de 20,06 é o único livre logo depois
+  // da venda das 10:00, ele vira PROVÁVEL (casamento por horário, para conferir), não conciliado.
+  assert.deepEqual(plain(r.vendas.map(v => v.status)), [S.diferenca, S.provavel, S.naoEncontrado]);
   assert.equal(r.vendas[0].diferenca, 5);
-  assert.deepEqual(plain(r.semVenda.map(p => p.centavos)), [2006, 1500, 1500]);
+  assert.deepEqual(plain(r.semVenda.map(p => p.centavos)), [1500, 1500]);
   assert.ok(r.avisos.some(a => /Falta o extrato da conta 87041-2/.test(a)));
 });
 
@@ -277,10 +279,31 @@ test('horário: valor repetido na conta é redistribuído pela ordem do extrato 
   assert.deepEqual([lado.pendentes, lado.atencao], [1, 4], 'na Loja 5: o delivery das 20:00 pendente; 3 vendas dela e o delivery da Loja 1 para conferir');
 });
 
-test('horário: Pix na ponta do extrato (sem referência de um dos lados) não casa venda de balcão', () => {
-  const rel = engine.parseRelacaoPix([...cabecalho, '3-LOJA 3 TESTE', venda(1, 'Bal', '10:00', '10,00'), venda(2, 'Bal', '11:00', '20,00')]);
-  const r = engine.conciliarPix(rel, [extratoLido('75079-4', [['05/11/2026', '11111111111 CLIENTE A', 10], ['05/11/2026', '22222222222 CLIENTE B', 20.30]])]);
-  assert.deepEqual(plain(r.vendas.map(v => v.status)), [S.conciliado, S.naoEncontrado]);
+test('horário: no fim do dia (referência de um lado só) o balcão casa até 1 h 30 depois da última referência', () => {
+  const rel = engine.parseRelacaoPix([...cabecalho, '3-LOJA 3 TESTE', venda(1, 'Bal', '10:00', '10,00'), venda(2, 'Bal', '11:00', '20,00'), venda(3, 'Bal', '12:00', '30,00')]);
+  const r = engine.conciliarPix(rel, [extratoLido('75079-4', [['05/11/2026', '11111111111 CLIENTE A', 10], ['05/11/2026', '22222222222 CLIENTE B', 20.30], ['05/11/2026', '33333333333 CLIENTE C', 30.30]])]);
+  assert.deepEqual(plain(r.vendas.map(v => v.status)), [S.conciliado, S.provavel, S.naoEncontrado], 'a venda das 12:00 está a 2 h da última referência (10:00)');
+  assert.match(r.vendas[1].observacao, /depois das 10:00 \(venda registrada às 11:00\)/);
+});
+
+test('horário: venda de balcão de outra loja pode casar na conta da POS da Loja 5; delivery grande aceita até 2%', () => {
+  const rel = engine.parseRelacaoPix([
+    ...cabecalho,
+    '1-LOJA 1 TESTE', venda(10, 'Bal', '18:39', '32,74'),
+    '6-LOJA 6 TESTE', venda(60, 'Bal', '17:30', '10,01'), venda(61, 'Bal', '19:30', '20,02'), venda(62, 'Dom', '19:52', '389,82'), venda(63, 'Bal', '21:00', '30,03')
+  ]);
+  const r = engine.conciliarPix(rel, [extratoLido('87041-2', []), extratoLido('83679-6', [
+    ['05/11/2026', '60000000001 CLIENTE G', 10.01],  // 7  · âncora 17:30
+    ['05/11/2026', '60000000002 CLIENTE Q', 328.41],    // 8  · delivery de 389,82 em 2 Pix (R$ 3,59 a mais)
+    ['05/11/2026', '60000000003 CLIENTE S', 33],         // 9  · balcão da Loja 1 às 18:39, pago na POS da Loja 5
+    ['05/11/2026', '60000000004 CLIENTE I', 20.02],  // 10 · âncora 19:30
+    ['05/11/2026', '60000000002 CLIENTE Q', 65],        // 11
+    ['05/11/2026', '60000000005 CLIENTE J', 30.03]   // 12 · âncora 21:00
+  ])]);
+  const v = reg => r.vendas.find(x => x.registro === reg);
+  assert.deepEqual(plain([v('10').status, v('10').contaRecebida, v('10').pix.map(p => p.linha)]), [S.provavel, '83679-6', [9]]);
+  assert.match(v('10').observacao, /Venda da Loja 1 recebida no extrato da Loja 5/);
+  assert.deepEqual(plain([v('62').status, v('62').pix.map(p => p.linha), v('62').diferenca]), [S.provavel, [8, 11], 359]);
 });
 
 /* ------------------------------------------------------------------ extrato fora da ordem do banco */
