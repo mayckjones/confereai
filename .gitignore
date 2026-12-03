@@ -1,1 +1,9 @@
 exemplos/
+
+# Relatórios com dados de vendas e clientes ficam em exemplos/ e nunca entram no repositório.
+ferramentas/conciliacao/*.xls
+ferramentas/conciliacao/*.xlsx
+ferramentas/conciliacao/*.pdf
+ferramentas/conciliacao/*.PDF
+ferramentas/conciliacao/*.csv
+BASE_PRECOS_*.csv
