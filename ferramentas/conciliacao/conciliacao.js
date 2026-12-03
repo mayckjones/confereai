@@ -1381,10 +1381,20 @@ var PIX_CONTAS = [
 ];
 var PIX_CONTA_DELIVERY = '83679-6';
 var PIX_TOLERANCIA_CENTAVOS = 5;
+// Casamento "provável": só depois das regras exatas, com horário compatível e Pix maior
+// que a venda. O extrato não traz hora: o horário do Pix é estimado pela posição da linha
+// entre Pix já casados sem dúvida (valor único na conta, venda de balcão).
+var PIX_PROVAVEL_DELIVERY_CENTAVOS = 300;   // delivery: cliente pagou até R$ 3,00 a mais
+var PIX_PROVAVEL_BALCAO_CENTAVOS = 50;      // balcão: até R$ 0,50 a mais
+var PIX_JANELA_BALCAO_MIN = 20;             // balcão: Pix até 20 min fora da janela estimada
+var PIX_DELIVERY_ANTES_MIN = 180;           // delivery: Pix pago até 3 h antes do registro
+var PIX_DELIVERY_DEPOIS_MIN = 60;           // delivery: ou até 1 h depois
 var PIX_STATUS = {
   conciliado: 'CONCILIADO',
   outraConta: 'CONCILIADO - CAIU NA CONTA DE OUTRA LOJA',
   diferenca: 'CONCILIADO C/ DIFERENÇA',
+  provavel: 'PROVÁVEL - PAGO A MAIOR',
+  foraDaRegra: 'CONFIRMAR - CAIU EM CONTA FORA DA REGRA',
   naoEncontrado: 'NÃO ENCONTRADO NO EXTRATO',
   semVenda: 'SEM VENDA NO SISTEMA',
   foraDoPeriodo: 'FORA DO PERÍODO'
@@ -1397,6 +1407,8 @@ function pixNomeConta(conta){ var c = pixContaCadastrada(conta); return c ? c.lo
 function pixContasTexto(){ return PIX_CONTAS.map(function(c){ return c.conta + ' (' + pixNomeConta(c.conta) + ')'; }).join(', '); }
 function pixReais(c){ return (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function pixId(prefixo, n){ return prefixo + String(n).padStart(3, '0'); }
+// Casamento por horário (provável ou fora da regra): precisa de validação humana.
+function pixConferir(v){ return !!v && (v.status === PIX_STATUS.provavel || v.status === PIX_STATUS.foraDaRegra); }
 function pixSoma(lista, campo){ return lista.reduce(function(s, x){ return s + x[campo || 'centavos']; }, 0); }
 function pixPeriodoTexto(p){ return p.inicio === p.fim ? formatDateBR(p.inicio) : formatDateBR(p.inicio) + ' a ' + formatDateBR(p.fim); }
 
@@ -1588,6 +1600,147 @@ function conciliarPix(relacao, extratos){
   etapa(umPix, PIX_TOLERANCIA_CENTAVOS, false); etapa(umPix, PIX_TOLERANCIA_CENTAVOS, true);
   etapa(doisPix, PIX_TOLERANCIA_CENTAVOS, false); etapa(doisPix, PIX_TOLERANCIA_CENTAVOS, true);
 
+  // ---- Etapas por horário (só para o que sobrou) ----
+  function minutos(h){ var m = /^(\d{1,2}):(\d{2})/.exec(h || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+  function hhmm(m){ return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
+  // Âncoras: venda de balcão casada com um único Pix, até 5 centavos, cujo valor aparece
+  // uma vez só na conta naquele dia. Dão a hora aproximada das linhas do extrato.
+  function ancoras(conta, data){
+    return vendas.filter(function(v){
+      if(v.delivery || v.pix.length !== 1 || minutos(v.hora) === null) return false;
+      var p = v.pix[0];
+      if(p.conta !== conta || p.data !== data || Math.abs(p.centavos - v.centavos) > PIX_TOLERANCIA_CENTAVOS) return false;
+      return pix.filter(function(x){ return x.noPeriodo && x.conta === conta && x.data === data && x.centavos === p.centavos; }).length === 1;
+    }).map(function(v){ return { linha: v.pix[0].linha, min: minutos(v.hora) }; }).sort(function(a, b){ return a.linha - b.linha; });
+  }
+  var cacheAncoras = {};
+  function janela(p){
+    var chave = p.conta + '|' + p.data;
+    if(!cacheAncoras[chave]) cacheAncoras[chave] = ancoras(p.conta, p.data);
+    var lista = cacheAncoras[chave], antes = null, depois = null;
+    lista.forEach(function(a){
+      if(a.linha < p.linha && (!antes || a.linha > antes.linha)) antes = a;
+      if(a.linha > p.linha && (!depois || a.linha < depois.linha)) depois = a;
+    });
+    return { de: antes ? antes.min : null, ate: depois ? depois.min : null };
+  }
+  function distancia(min, j){
+    if(j.de !== null && min < j.de) return j.de - min;
+    if(j.ate !== null && min > j.ate) return min - j.ate;
+    return 0;
+  }
+  function janelaTexto(j){
+    return j.de !== null && j.ate !== null ? 'entre ' + hhmm(j.de) + ' e ' + hhmm(j.ate) : j.de !== null ? 'depois das ' + hhmm(j.de) : j.ate !== null ? 'antes das ' + hhmm(j.ate) : 'sem horário de referência';
+  }
+  // Delivery: o cliente paga antes (ou logo depois) de a venda ser fechada no sistema.
+  // Balcão: o Pix tem de estar na janela da venda, com referência dos dois lados.
+  function horarioCompativel(venda, ps){
+    var min = minutos(venda.hora);
+    if(min === null) return null;
+    var js = ps.map(janela), pior = 0;
+    for(var i = 0; i < js.length; i++){
+      var j = js[i];
+      if(venda.delivery){
+        if(j.de === null && j.ate === null) return null;
+        if(j.ate !== null && j.ate < min - PIX_DELIVERY_ANTES_MIN) return null;
+        if(j.de !== null && j.de > min + PIX_DELIVERY_DEPOIS_MIN) return null;
+      } else {
+        if(j.de === null || j.ate === null || distancia(min, j) > PIX_JANELA_BALCAO_MIN) return null;
+      }
+      pior = Math.max(pior, distancia(min, j));
+    }
+    return pior;
+  }
+
+  // 1) Valor repetido na conta: os Pix iguais casados por valor exato são redistribuídos
+  // pela ordem do extrato, para que a venda que ficou sem Pix seja a que está fora de hora.
+  (function reacomodar(){
+    var grupos = new Map();
+    vendas.forEach(function(v){
+      if(v.pix.length || v.delivery || !v.conta) return;
+      var chave = v.conta + '|' + v.data + '|' + v.centavos;
+      if(!grupos.has(chave)) grupos.set(chave, { conta: v.conta, data: v.data, centavos: v.centavos });
+    });
+    grupos.forEach(function(g){
+      var ps = pix.filter(function(p){ return p.noPeriodo && p.conta === g.conta && p.data === g.data && p.centavos === g.centavos && (!p.venda || (p.venda.pix.length === 1 && !p.venda.delivery && p.venda.centavos === g.centavos)); }).sort(function(a, b){ return a.linha - b.linha; });
+      if(!ps.length) return;
+      var vs = vendas.filter(function(v){ return !v.delivery && v.data === g.data && v.centavos === g.centavos && minutos(v.hora) !== null && (v.pix.length ? ps.includes(v.pix[0]) : v.conta === g.conta); })
+        .sort(function(a, b){ return minutos(a.hora) - minutos(b.hora) || a.id.localeCompare(b.id); });
+      if(vs.length < 2) return;
+      var js = ps.map(janela), n = vs.length, m = ps.length;
+      function custo(i, k){ return distancia(minutos(vs[i].hora), js[k]); }
+      // Alinhamento em ordem (vendas por hora × Pix por linha): mais casamentos, menor distância.
+      var dp = [];
+      for(var i = 0; i <= n; i++){ dp.push([]); for(var k = 0; k <= m; k++) dp[i].push(null); }
+      function melhor(a, b){ return !a ? b : !b ? a : (a.qtd !== b.qtd ? (a.qtd > b.qtd ? a : b) : (a.custo <= b.custo ? a : b)); }
+      for(i = n; i >= 0; i--){
+        for(k = m; k >= 0; k--){
+          if(i === n || k === m){ dp[i][k] = { qtd: 0, custo: 0, passo: null }; continue; }
+          var casa = { qtd: dp[i + 1][k + 1].qtd + 1, custo: dp[i + 1][k + 1].custo + custo(i, k), passo: 'casa' };
+          var pulaPix = { qtd: dp[i][k + 1].qtd, custo: dp[i][k + 1].custo, passo: 'pix' };
+          var pulaVenda = { qtd: dp[i + 1][k].qtd, custo: dp[i + 1][k].custo, passo: 'venda' };
+          dp[i][k] = melhor(melhor(casa, pulaPix), pulaVenda);
+        }
+      }
+      var atual = vs.reduce(function(s, v){ return s + (v.pix.length ? distancia(minutos(v.hora), js[ps.indexOf(v.pix[0])]) : 0); }, 0);
+      var qtdAtual = vs.filter(function(v){ return v.pix.length; }).length;
+      if(dp[0][0].qtd < qtdAtual || (dp[0][0].qtd === qtdAtual && dp[0][0].custo >= atual)) return;
+      var antes = vs.map(function(v){ return v.pix[0] || null; });
+      vs.forEach(function(v){ v.pix = []; });
+      ps.forEach(function(p){ p.venda = null; });
+      for(i = 0, k = 0; i < n && k < m;){
+        var passo = dp[i][k].passo;
+        if(passo === 'casa'){ vs[i].pix = [ps[k]]; ps[k].venda = vs[i]; if(antes[i] !== ps[k]) vs[i].reacomodada = true; i++; k++; }
+        else if(passo === 'pix') k++; else i++;
+      }
+    });
+  })();
+
+  // 2) Delivery na conta fora da regra: valor exato numa conta que não é a da loja nem a do delivery.
+  fila.forEach(function(venda){
+    if(venda.pix.length || !venda.delivery) return;
+    var opcoes = [];
+    PIX_CONTAS.forEach(function(c){
+      if(c.conta === venda.conta || c.conta === PIX_CONTA_DELIVERY) return;
+      livres(c.conta, venda.data).forEach(function(p){
+        if(p.centavos !== venda.centavos) return;
+        var d = horarioCompativel(venda, [p]);
+        if(d !== null) opcoes.push({ p: p, d: d });
+      });
+    });
+    opcoes.sort(function(a, b){ return a.d - b.d || a.p.linha - b.p.linha; });
+    if(opcoes.length){ opcoes[0].p.venda = venda; venda.pix = [opcoes[0].p]; venda.etapa = 'foraDaRegra'; }
+  });
+
+  // 3) Provável: Pix maior que a venda (delivery até R$ 3,00; balcão até R$ 0,50), na conta
+  // da loja ou, se delivery, na conta do delivery. Um Pix ou dois do mesmo pagador.
+  // Todos os candidatos competem juntos; ganha o de horário mais próximo, depois o de menor diferença.
+  var candidatos = [];
+  vendas.forEach(function(venda){
+    if(venda.pix.length || !venda.conta) return;
+    var limite = venda.delivery ? PIX_PROVAVEL_DELIVERY_CENTAVOS : PIX_PROVAVEL_BALCAO_CENTAVOS;
+    var contas = [venda.conta];
+    if(venda.delivery && venda.conta !== PIX_CONTA_DELIVERY) contas.push(PIX_CONTA_DELIVERY);
+    contas.forEach(function(conta){
+      var lista = livres(conta, venda.data);
+      function testa(ps){
+        var dif = pixSoma(ps) - venda.centavos;
+        if(dif <= 0 || dif > limite) return;
+        var d = horarioCompativel(venda, ps);
+        if(d !== null) candidatos.push({ venda: venda, ps: ps, d: d, dif: dif });
+      }
+      lista.forEach(function(p){ testa([p]); });
+      if(venda.delivery) for(var i = 0; i < lista.length; i++) for(var j = i + 1; j < lista.length; j++)
+        if(pagador(lista[i]) && pagador(lista[i]) === pagador(lista[j])) testa([lista[i], lista[j]]);
+    });
+  });
+  candidatos.sort(function(a, b){ return a.d - b.d || a.dif - b.dif || a.ps.length - b.ps.length || a.venda.id.localeCompare(b.venda.id); });
+  candidatos.forEach(function(c){
+    if(c.venda.pix.length || c.ps.some(function(p){ return p.venda; })) return;
+    c.ps.forEach(function(p){ p.venda = c.venda; });
+    c.venda.pix = c.ps; c.venda.etapa = 'provavel';
+  });
+
   vendas.forEach(function(v){
     if(!v.pix.length){
       v.status = PIX_STATUS.naoEncontrado; v.banco = 0; v.diferenca = -v.centavos; v.contaRecebida = '';
@@ -1602,10 +1755,23 @@ function conciliarPix(relacao, extratos){
     if(v.diferenca) partes.push(recebido + ' para venda de ' + pixReais(v.centavos) + ': recebido ' + pixReais(Math.abs(v.diferenca)) + (v.diferenca > 0 ? ' a mais' : ' a menos'));
     else if(v.pix.length > 1) partes.push(recebido);
     if(v.contaRecebida !== v.conta) partes.push('Venda da ' + storeName(v.loja) + (v.delivery ? ' (delivery)' : '') + ' recebida no extrato da ' + pixNomeConta(v.contaRecebida) + ' (' + v.pix[0].arquivo + ' · conta ' + v.contaRecebida + ' · linha ' + linhas + ')');
-    v.status = v.diferenca ? PIX_STATUS.diferenca : v.contaRecebida !== v.conta ? PIX_STATUS.outraConta : PIX_STATUS.conciliado;
+    if(v.etapa === 'provavel' || v.etapa === 'foraDaRegra'){
+      var js = v.pix.map(janela);
+      var quando = 'Pela posição no extrato, o Pix entrou ' + js.map(janelaTexto).join(' / ') + (v.hora ? ' (venda registrada às ' + v.hora + ')' : '');
+      if(v.etapa === 'provavel'){
+        partes.unshift(v.delivery ? 'Provável delivery pago a maior' : 'Provável: único Pix livre compatível com o horário');
+        partes.push(quando, v.delivery ? 'Confirmar com o delivery quanto foi cobrado do cliente' : 'Confirmar com o caixa');
+      } else {
+        partes.unshift('Nenhum Pix desta venda na conta da loja nem na do delivery; Pix do mesmo valor caiu numa conta fora da regra');
+        partes.push(quando, 'Confirmar se o cliente pagou na chave errada e acertar entre as contas');
+      }
+    }
+    if(v.reacomodada && !v.etapa) partes.push('Valor repetido na conta: Pix escolhido pela ordem do extrato');
+    v.status = v.etapa === 'provavel' ? PIX_STATUS.provavel : v.etapa === 'foraDaRegra' ? PIX_STATUS.foraDaRegra
+      : v.diferenca ? PIX_STATUS.diferenca : v.contaRecebida !== v.conta ? PIX_STATUS.outraConta : PIX_STATUS.conciliado;
     v.observacao = partes.length ? partes.join('. ') + '.' : '';
   });
-  pix.forEach(function(p){ p.situacao = !p.noPeriodo ? PIX_STATUS.foraDoPeriodo : p.venda ? PIX_STATUS.conciliado : PIX_STATUS.semVenda; });
+  pix.forEach(function(p){ p.situacao = !p.noPeriodo ? PIX_STATUS.foraDoPeriodo : p.venda ? (pixConferir(p.venda) ? p.venda.status : PIX_STATUS.conciliado) : PIX_STATUS.semVenda; });
 
   var porLoja = pixLojas().map(function(loja){
     var vs = vendas.filter(function(v){ return v.loja === loja; });
@@ -1617,8 +1783,10 @@ function conciliarPix(relacao, extratos){
       qtdVendas: vs.length, totalSistema: totalSistema, qtdConciliadas: conc.length, totalBanco: totalBanco, diferenca: totalBanco - totalSistema,
       qtdNaoEncontradas: nao.length, valorNaoEncontrado: pixSoma(nao),
       qtdAMenos: conc.filter(function(v){ return v.diferenca < 0; }).length, valorAMenos: -pixSoma(conc.filter(function(v){ return v.diferenca < 0; }), 'diferenca'),
-      // Só a venda sem Pix deixa a loja pendente; Pix a mais, centavos e outra conta não.
-      situacao: !vs.length ? 'SEM VENDAS PIX' : nao.length ? 'PENDENTE' : 'CONCILIADO'
+      qtdConferir: conc.filter(pixConferir).length, valorConferir: pixSoma(conc.filter(pixConferir)),
+      // Venda sem Pix deixa a loja pendente; casamento provável ou fora da regra pede conferência;
+      // Pix a mais, centavos e outra conta (delivery) não.
+      situacao: !vs.length ? 'SEM VENDAS PIX' : nao.length ? 'PENDENTE' : conc.some(pixConferir) ? 'CONFERIR' : 'CONCILIADO'
     };
   });
 
@@ -1635,7 +1803,7 @@ function conciliarPix(relacao, extratos){
     var origem = uniqueSorted(deOutras.map(function(v){ return v.loja; })).sort(storeOrder).map(function(l){ var n = deOutras.filter(function(v){ return v.loja === l; }).length; return storeName(l) + ': ' + n + (n === 1 ? ' venda' : ' vendas'); }).join(' · ');
     var destino = uniqueSorted(emOutra.map(function(v){ return v.contaRecebida; })).map(function(x){ return 'extrato da ' + pixNomeConta(x) + (porConta.has(x) ? ' · ' + porConta.get(x).arquivo : ''); }).join(', ');
     var composicao = [
-      { tipo: 'centavos', texto: 'Diferenças de centavos nas vendas conciliadas', valor: pixSoma(aqui, 'diferenca'), qtd: aqui.filter(function(v){ return v.diferenca; }).length },
+      { tipo: 'centavos', texto: 'Diferenças de valor nas vendas casadas (centavos e pago a maior)', valor: pixSoma(aqui, 'diferenca'), qtd: aqui.filter(function(v){ return v.diferenca; }).length },
       { tipo: 'outrasLojas', texto: 'Pix de vendas de outras lojas que caíram neste extrato' + (origem ? ' (' + origem + ')' : ''), valor: pixSoma(deOutras, 'banco'), qtd: deOutras.length },
       { tipo: 'semVenda', texto: 'Pix a mais no extrato (sem venda no sistema)', valor: pixSoma(sem), qtd: sem.length },
       { tipo: 'outraConta', texto: (c.lojas.length > 1 ? 'Vendas destas lojas' : 'Vendas desta loja') + ' que caíram no extrato de outra loja' + (destino ? ' (' + destino + ')' : ''), valor: -pixSoma(emOutra), qtd: emOutra.length },
@@ -1665,7 +1833,8 @@ function conciliarPix(relacao, extratos){
     periodo: periodo, vendas: vendas, pix: pix, porLoja: porLoja, porConta: contas, ponte: ponte,
     naoEncontradas: naoEncontradas, semVenda: semVenda, foraDoPeriodo: pix.filter(function(p){ return !p.noPeriodo; }),
     aMenos: conciliadas.filter(function(v){ return v.diferenca < 0; }),
-    observacoes: conciliadas.filter(function(v){ return v.status !== PIX_STATUS.conciliado && v.diferenca >= 0; }),
+    conferir: conciliadas.filter(pixConferir),
+    observacoes: conciliadas.filter(function(v){ return v.status !== PIX_STATUS.conciliado && v.diferenca >= 0 && !pixConferir(v); }),
     contagem: { vendas: contar(vendas, 'status'), pix: contar(pix, 'situacao') },
     avisos: avisos
   };
@@ -1677,11 +1846,12 @@ function conciliarPix(relacao, extratos){
 // vendas POS na conciliação de cartão. Lojas que dividem a conta (2 e 4) não se misturam.
 // Pix sem venda ficam na altura do extrato: logo depois do Pix da linha anterior.
 function pixLadoALado(r, loja){
-  var conta = pixContaDaLoja(loja), compartilhada = (pixContaCadastrada(conta) || { lojas: [] }).lojas.length > 1;
+  var conta = pixContaDaLoja(loja), cadastro = pixContaCadastrada(conta) || { lojas: [] }, compartilhada = cadastro.lojas.length > 1;
   var linhas = [];
   r.vendas.forEach(function(v){
     var daLoja = v.loja === loja;
-    var deFora = !daLoja && v.pix.length && v.contaRecebida === conta && pixContaDaLoja(v.loja) !== conta;
+    // Venda de outra loja que caiu nesta conta; em conta dividida (2 e 4), aparece só na dona da conta (Loja 2).
+    var deFora = !daLoja && v.pix.length && v.contaRecebida === conta && pixContaDaLoja(v.loja) !== conta && (!compartilhada || cadastro.lojas[0] === loja);
     if(!daLoja && !deFora) return;
     linhas.push({ venda: v, pix: v.pix, situacao: v.status, outraLoja: !daLoja, outraConta: daLoja && !!v.pix.length && v.contaRecebida !== conta, chave: v.data + ' ' + (v.hora || '') });
   });
@@ -1694,7 +1864,7 @@ function pixLadoALado(r, loja){
   linhas.forEach(function(l){
     // Pendência é só venda sem Pix; recebido a menos pede atenção; Pix a mais é informação.
     l.pendente = l.situacao === PIX_STATUS.naoEncontrado;
-    l.atencao = !!l.venda && !!l.pix.length && l.venda.diferenca < 0;
+    l.atencao = !!l.venda && !!l.pix.length && (l.venda.diferenca < 0 || pixConferir(l.venda));
     l.extra = l.situacao === PIX_STATUS.semVenda;
     l.observacao = !l.pendente && !l.atencao && !l.extra && l.situacao !== PIX_STATUS.conciliado;
   });
@@ -1731,7 +1901,7 @@ function planilhasPix(r){
   var p = r.ponte;
   resumo.push([], ['Ponte Sistema × Banco (período)'],
     ['Total vendas PIX no sistema', reais(p.totalSistema)],
-    ['(+) Diferenças de centavos nas vendas conciliadas', reais(p.centavos)],
+    ['(+) Diferenças de valor nas vendas casadas (centavos e pago a maior)', reais(p.centavos)],
     ['(+) Pix no banco sem venda no sistema', reais(p.semVenda)],
     ['(−) Vendas não encontradas no extrato', reais(-p.naoEncontradas)],
     ['(=) Total Pix esperado nos extratos', reais(p.esperado)],
@@ -2037,9 +2207,11 @@ async function processarPix(){
   document.getElementById('pixSearch').value = '';
   state.processedOnce = true;
   renderPix();
-  var r = state.pix, nao = r.naoEncontradas.length;
+  var r = state.pix, nao = r.naoEncontradas.length, conferir = r.conferir.length;
   if(r.avisos.length) showToast('Conciliação PIX processada com avisos. Confira o quadro vermelho antes de usar o resultado.', true);
-  else showToast(nao ? 'Conciliação PIX: ' + pixQtd(nao, 'venda do sistema não foi encontrada', 'vendas do sistema não foram encontradas') + ' no extrato.' : 'Conciliação PIX: todas as vendas do sistema foram encontradas nos extratos.', nao > 0);
+  else showToast(nao ? 'Conciliação PIX: ' + pixQtd(nao, 'venda do sistema não foi encontrada', 'vendas do sistema não foram encontradas') + ' no extrato.'
+    : conferir ? 'Conciliação PIX: todas as vendas têm Pix, mas ' + pixQtd(conferir, 'foi casada', 'foram casadas') + ' por horário. Confira antes de fechar.'
+    : 'Conciliação PIX: todas as vendas do sistema foram encontradas nos extratos.', nao > 0);
 }
 
 // Só a venda do sistema sem Pix é pendência (vermelho). Recebido a menos pede conferência
@@ -2047,12 +2219,12 @@ async function processarPix(){
 function pixDiferencaTexto(c){ return c === 0 ? fmtBRL(0) : (c > 0 ? '+ ' : '− ') + fmtBRL(Math.abs(c) / 100); }
 function pixStatusHtml(status, aMenos){
   var classe = status === PIX_STATUS.naoEncontrado || status === 'PENDENTE' ? 'bad'
-    : aMenos ? 'warn'
+    : aMenos || status === PIX_STATUS.provavel || status === PIX_STATUS.foraDaRegra || status === 'CONFERIR' ? 'warn'
     : status === PIX_STATUS.semVenda ? 'bad'
     : status === PIX_STATUS.foraDoPeriodo || status === 'SEM VENDAS PIX' ? 'off' : 'ok';
   return '<span class="pix-status ' + classe + '">' + escapeHtml(status) + '</span>';
 }
-function pixVendaAMenos(v){ return !!v && v.pix.length > 0 && v.diferenca < 0; }
+function pixVendaAMenos(v){ return !!v && v.pix.length > 0 && (v.diferenca < 0 || pixConferir(v)); }
 function pixClasseDiferenca(c, pendente){ return c === 0 ? 'diff-zero' : pendente ? 'diff-neg' : c < 0 ? 'pix-diff-warn' : 'pix-diff-info'; }
 function pixContaPendente(c){ return c.composicao.some(function(x){ return x.tipo === 'naoEncontradas'; }); }
 function pixComposicaoClasse(x){ return x.tipo === 'naoEncontradas' || x.tipo === 'semVenda' ? 'bad' : x.tipo === 'centavos' && x.valor < 0 ? 'warn' : 'info'; }
@@ -2075,15 +2247,16 @@ function renderPix(){
   document.getElementById('btnExportLabel').textContent = 'Exportar conciliação PIX (.xlsx)';
   document.getElementById('pixRunLabel').textContent = 'Data conciliada ' + pixPeriodoTexto(r.periodo) + ' · processado em ' + new Date().toLocaleString('pt-BR');
 
-  var nao = r.naoEncontradas.length, sem = r.semVenda.length, aMenos = r.aMenos.length;
+  var nao = r.naoEncontradas.length, sem = r.semVenda.length, aMenos = r.aMenos.length, conferir = r.conferir.length;
   var encontradas = r.vendas.length - nao;
   var status = nao
-    ? ['bad', 'Pendente', pixQtd(nao, 'venda do sistema sem Pix no extrato', 'vendas do sistema sem Pix no extrato') + ' (' + fmtBRL(p.naoEncontradas / 100) + ')']
+    ? ['bad', 'Pendente', pixQtd(nao, 'venda do sistema sem Pix no extrato', 'vendas do sistema sem Pix no extrato') + ' (' + fmtBRL(p.naoEncontradas / 100) + ')' + (conferir ? ' · ' + pixQtd(conferir, 'casamento', 'casamentos') + ' por horário para conferir' : '')]
+    : conferir ? ['review', 'Conferir', pixQtd(conferir, 'venda casada', 'vendas casadas') + ' por horário (provável ou fora da regra): confira antes de fechar']
     : aMenos ? ['review', 'Conferir centavos', pixQtd(aMenos, 'venda recebida', 'vendas recebidas') + ' com até R$ 0,05 a menos']
     : ['ok', 'Conciliado', 'Todas as vendas PIX do sistema foram encontradas nos extratos'];
   var metrics = [
     ['Vendas PIX · sistema', fmtBRL(p.totalSistema / 100), pixQtd(r.vendas.length, 'venda', 'vendas') + ' em ' + r.porLoja.filter(function(l){ return l.qtdVendas; }).length + ' loja(s)'],
-    ['Vendas encontradas nos extratos', encontradas + ' de ' + r.vendas.length, nao ? pixQtd(nao, 'venda sem Pix', 'vendas sem Pix') : 'Nenhuma venda faltando'],
+    ['Vendas encontradas nos extratos', encontradas + ' de ' + r.vendas.length, (nao ? pixQtd(nao, 'venda sem Pix', 'vendas sem Pix') : 'Nenhuma venda faltando') + (conferir ? ' · ' + conferir + ' para conferir' : '')],
     ['Pix nos extratos · ' + pixPeriodoTexto(r.periodo), fmtBRL(p.totalExtratos / 100), pixQtd(r.pix.length - r.foraDoPeriodo.length, 'Pix', 'Pix') + ' em ' + r.porConta.filter(function(c){ return c.enviado; }).length + ' contas' + (sem ? ' · ' + sem + ' a mais, sem venda' : '') + ' · ' + r.foraDoPeriodo.length + ' de outro dia']
   ];
   document.getElementById('pixMetrics').innerHTML = metrics.map(function(x){ return '<div class="metric-card"><div class="m-label">' + escapeHtml(x[0]) + '</div><div class="m-value">' + x[1] + '</div><div class="m-sub">' + escapeHtml(x[2]) + '</div></div>'; }).join('')
@@ -2095,7 +2268,8 @@ function renderPix(){
 
   document.getElementById('pixLojasBody').innerHTML = r.porLoja.map(function(l){
     var diffClass = pixClasseDiferenca(l.diferenca, l.qtdNaoEncontradas > 0);
-    var nota = l.qtdAMenos ? '<small class="pix-diff-warn">' + pixQtd(l.qtdAMenos, 'venda recebida', 'vendas recebidas') + ' ' + fmtBRL(l.valorAMenos / 100) + ' a menos</small>' : '';
+    var nota = (l.qtdConferir ? '<small class="pix-diff-warn">' + pixQtd(l.qtdConferir, 'casamento', 'casamentos') + ' por horário para conferir</small>' : '')
+      + (l.qtdAMenos ? '<small class="pix-diff-warn">' + pixQtd(l.qtdAMenos, 'venda recebida', 'vendas recebidas') + ' ' + fmtBRL(l.valorAMenos / 100) + ' a menos</small>' : '');
     return '<tr class="' + (l.qtdNaoEncontradas ? 'pix-row-bad' : '') + '"><td><button type="button" class="store-link" data-pix-loja="' + escapeHtml(l.loja) + '">' + escapeHtml(l.nome) + '</button><small>' + escapeHtml(l.nomePdf || storeCodeNote(l.loja) || '') + '</small></td>'
       + '<td class="mono">' + escapeHtml(l.conta) + '<small>conta da ' + escapeHtml(pixNomeConta(l.conta)) + (l.arquivo ? ' · ' + escapeHtml(l.arquivo) : '') + '</small></td>'
       + '<td class="num">' + fmtBRL(l.totalSistema / 100) + '<small>' + pixQtd(l.qtdVendas, 'venda', 'vendas') + '</small></td>'
@@ -2124,7 +2298,7 @@ function renderPix(){
 
   var ponte = [
     ['Total vendas PIX no sistema', fmtBRL(p.totalSistema / 100), ''],
-    ['(+) Diferenças de centavos nas vendas conciliadas', pixDiferencaTexto(p.centavos), p.centavos < 0 ? 'pix-diff-warn' : ''],
+    ['(+) Diferenças de valor nas vendas casadas (centavos e pago a maior)', pixDiferencaTexto(p.centavos), p.centavos < 0 ? 'pix-diff-warn' : ''],
     ['(+) Pix a mais no extrato (sem venda no sistema)', pixDiferencaTexto(p.semVenda), p.semVenda ? 'diff-neg' : ''],
     ['(−) Vendas não encontradas no extrato', pixDiferencaTexto(-p.naoEncontradas), p.naoEncontradas ? 'diff-neg' : ''],
     ['(=) Total Pix esperado nos extratos', fmtBRL(p.esperado / 100), 'pix-strong'],
@@ -2158,7 +2332,7 @@ function renderPixStoreSwitch(){
     var active = state.pixLoja === b.key, contador = '';
     if(b.lado){
       if(b.lado.pendentes) contador = '<span class="bad" title="' + pixQtd(b.lado.pendentes, 'venda sem Pix no extrato', 'vendas sem Pix no extrato') + '">' + b.lado.pendentes + '</span>';
-      else if(b.lado.atencao) contador = '<span title="' + pixQtd(b.lado.atencao, 'venda recebida', 'vendas recebidas') + ' com centavos a menos">' + b.lado.atencao + '</span>';
+      else if(b.lado.atencao) contador = '<span title="' + pixQtd(b.lado.atencao, 'venda para conferir', 'vendas para conferir') + ' (centavos a menos ou casamento por horário)">' + b.lado.atencao + '</span>';
       else contador = '<span class="ok" title="Todas as vendas conciliadas">✓</span>';
     }
     return '<button type="button" data-pix-loja="' + escapeHtml(b.key) + '" class="' + (active ? 'active' : '') + '" aria-pressed="' + active + '">' + escapeHtml(b.label) + contador + '</button>';
@@ -2197,6 +2371,7 @@ function renderPixLoja(loja){
 
   var status = !l.qtdVendas ? ['idle', 'Sem vendas PIX', 'A Relação não tem vendas PIX desta loja']
     : l.qtdNaoEncontradas ? ['bad', 'Pendente', pixQtd(l.qtdNaoEncontradas, 'venda sem Pix no extrato', 'vendas sem Pix no extrato')]
+    : l.qtdConferir ? ['review', 'Conferir', pixQtd(l.qtdConferir, 'venda casada', 'vendas casadas') + ' por horário (provável ou fora da regra)']
     : l.qtdAMenos ? ['review', 'Conferir centavos', pixQtd(l.qtdAMenos, 'venda recebida', 'vendas recebidas') + ' ' + fmtBRL(l.valorAMenos / 100) + ' a menos']
     : ['ok', 'Conciliado', 'Todas as vendas desta loja têm o seu Pix'];
   var metrics = [
@@ -2221,7 +2396,7 @@ function renderPixLoja(loja){
     + (conta.composicao.length ? '<ul class="pix-composicao pix-conta-composicao">' + conta.composicao.map(function(x){ return '<li class="' + pixComposicaoClasse(x) + '"><b>' + pixDiferencaTexto(x.valor) + '</b> ' + escapeHtml(x.texto) + '</li>'; }).join('') + '</ul>' : '<p class="pix-conta-nota">Sem diferença nesta conta.</p>');
 
   var conferir = lado.linhas.map(function(linha, i){ return { linha: linha, i: i }; }).filter(function(x){ return x.linha.pendente || x.linha.atencao; });
-  var centavos = lado.linhas.filter(function(x){ return x.venda && !x.outraLoja && x.pix.length && x.venda.diferenca > 0; }).length;
+  var centavos = lado.linhas.filter(function(x){ return x.venda && !x.outraLoja && x.pix.length && x.venda.diferenca > 0 && !pixConferir(x.venda); }).length;
   document.getElementById('pixLojaObs').hidden = !centavos;
   document.getElementById('pixLojaObs').textContent = centavos ? pixQtd(centavos, 'venda foi recebida', 'vendas foram recebidas') + ' com centavos a mais (troquinho). Não precisa de ação; detalhes em "Vendas lidas".' : '';
   renderPixLojaBlocos(lado, l);
