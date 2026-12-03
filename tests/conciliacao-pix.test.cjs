@@ -25,7 +25,10 @@ const venda = (registro, sit, hora, valor) => `${registro} ${sit} ${Number(regis
 const extrato = (conta, lancamentos) => [
   ['Associado:', 'EMPRESA TESTE'], ['Conta:', conta], ['Dados referentes ao período de 05/11/2026 a 06/11/2026.'], [],
   ['Data', 'Descrição', 'Documento', 'Valor (R$)', 'Saldo (R$)'], ['', 'Saldo Anterior', '', '', 100],
-  ...lancamentos.map(([data, pagador, valor]) => [data, 'RECEBIMENTO PIX ' + pagador, 'PIX_CRED', valor, 0])
+  ...lancamentos.reduce((linhas, [data, pagador, valor]) => {
+    const saldo = Math.round(((linhas.length ? linhas[linhas.length - 1][4] : 100) + valor) * 100) / 100;
+    return [...linhas, [data, 'RECEBIMENTO PIX ' + pagador, 'PIX_CRED', valor, saldo]];
+  }, [])
 ];
 const extratoLido = (conta, lancamentos) => engine.parseExtratoPix(extrato(conta, lancamentos), { arquivo: 'extrato ' + conta + '.xls', primeiraLinha: 1 });
 
@@ -280,3 +283,47 @@ test('horário: Pix na ponta do extrato (sem referência de um dos lados) não c
   assert.deepEqual(plain(r.vendas.map(v => v.status)), [S.conciliado, S.naoEncontrado]);
 });
 
+/* ------------------------------------------------------------------ extrato fora da ordem do banco */
+// Linhas reordenadas no Excel (ex.: classificar pelo Valor): a ordem é refeita pelo Saldo.
+function embaralhar(matriz){
+  const inicio = matriz.findIndex(l => l[1] === 'Saldo Anterior') + 1;
+  const corpo = matriz.slice(inicio).sort((a, b) => b[3] - a[3]);
+  return [...matriz.slice(0, inicio), ...corpo];
+}
+test('extrato reordenado: a ordem do banco é refeita pelo saldo e o resultado não muda', () => {
+  const normal = cenarioHorario();
+  const rel = engine.parseRelacaoPix([
+    ...cabecalho,
+    '1-LOJA 1 TESTE', venda(10, 'Dom', '13:25', '91,71'),
+    '2-LOJA 2 TESTE', venda(20, 'Bal', '09:00', '11,11'), venda(21, 'Bal', '15:00', '15,67'), venda(22, 'Bal', '17:00', '22,22'),
+    '6-LOJA 6 TESTE',
+    venda(60, 'Bal', '08:00', '10,01'), venda(61, 'Dom', '09:30', '141,05'), venda(62, 'Dom', '11:37', '380,00'), venda(63, 'Bal', '12:00', '20,02'),
+    venda(64, 'Bal', '14:00', '30,03'), venda(65, 'Dom', '20:00', '50,00'), venda(66, 'Bal', '16:00', '9,90'), venda(67, 'Bal', '22:00', '40,04'),
+    '7-LOJA 7 TESTE', venda(70, 'Bal', '12:00', '15,67'), venda(73, 'Bal', '15:10', '15,67'), venda(72, 'Bal', '17:20', '14,99'), venda(71, 'Bal', '17:24', '15,67')
+  ]);
+  const lancamentos = {
+    '75073-5': [['05/11/2026', '20000000001 CLIENTE A', 11.11], ['05/11/2026', '20000000009 CLIENTE R', 380], ['05/11/2026', '20000000002 CLIENTE B', 15.67], ['05/11/2026', '20000000003 CLIENTE C', 15.67],
+      ['05/11/2026', '20000000010 CLIENTE L', 15.99], ['05/11/2026', '20000000006 CLIENTE F', 22.22], ['05/11/2026', '20000000004 CLIENTE D', 14.99], ['05/11/2026', '20000000005 CLIENTE E', 15.67]],
+    '83679-6': [['05/11/2026', '60000000001 CLIENTE G', 10.01], ['05/11/2026', '60000000002 CLIENTE H', 143.93], ['05/11/2026', '60000000003 CLIENTE I', 20.02], ['05/11/2026', '60000000004 CLIENTE P', 34.98],
+      ['05/11/2026', '60000000004 CLIENTE P', 57], ['05/11/2026', '60000000005 CLIENTE J', 30.03], ['05/11/2026', '60000000006 CLIENTE K', 10.20], ['05/11/2026', '60000000007 CLIENTE L', 40.04], ['05/11/2026', '60000000008 CLIENTE M', 52]]
+  };
+  const lido = conta => engine.parseExtratoPix(embaralhar(extrato(conta, lancamentos[conta])), { arquivo: 'extrato ' + conta + '.xls', primeiraLinha: 1 });
+  const ex2 = lido('75073-5'), ex5 = lido('83679-6');
+  assert.deepEqual([ex2.ordem, ex5.ordem], ['refeita', 'refeita']);
+  const r = engine.conciliarPix(rel, [extratoLido('87041-2', []), ex2, extratoLido('75079-4', []), ex5]);
+  const resumo = x => plain(x.vendas.map(v => [v.registro, v.status, v.pix.map(p => p.centavos)]).sort((a, b) => a[0].localeCompare(b[0])));
+  assert.deepEqual(resumo(r), resumo(normal), 'mesmo casamento do extrato na ordem do banco');
+  assert.equal(r.avisos.filter(a => /não estava na ordem do banco.*refeita pela coluna Saldo/.test(a)).length, 2);
+  assert.ok(normal.avisos.every(a => !/ordem do banco/.test(a)), 'extrato na ordem do banco não gera aviso');
+});
+
+test('extrato reordenado sem como refazer a ordem: casamentos por horário desligados, com aviso', () => {
+  const rel = engine.parseRelacaoPix([...cabecalho, '6-LOJA 6 TESTE', venda(60, 'Bal', '08:00', '10,01'), venda(61, 'Dom', '09:30', '141,05'), venda(63, 'Bal', '12:00', '20,02')]);
+  const matriz = embaralhar(extrato('83679-6', [['05/11/2026', '60000000001 CLIENTE G', 10.01], ['05/11/2026', '60000000002 CLIENTE H', 143.93], ['05/11/2026', '60000000003 CLIENTE I', 20.02]]));
+  matriz.forEach(l => { if(/^\d{2}\//.test(l[0])) l[4] = 0; });  // saldo apagado
+  const ex = engine.parseExtratoPix(matriz, { arquivo: 'x.xls', primeiraLinha: 1 });
+  assert.equal(ex.ordem, 'desconhecida');
+  const r = engine.conciliarPix(rel, [ex]);
+  assert.equal(r.vendas.find(v => v.registro === '61').status, S.naoEncontrado);
+  assert.ok(r.avisos.some(a => /não deu para refazer a ordem pelo saldo.*desligados/.test(a)));
+});

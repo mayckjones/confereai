@@ -1512,9 +1512,9 @@ function parseExtratoPix(matrix, opcoes){
   if(!conta) throw new Error('Não achei o número da conta (linha "Conta:") no extrato "' + arquivo + '".');
   var header = matrix[headerIdx];
   var colData = findColIndex(header, ['data']), colDesc = findColIndex(header, ['descri', 'hist']);
-  var colDoc = findColIndex(header, ['documento', 'doc']), colValor = findColIndex(header, ['valor']);
+  var colDoc = findColIndex(header, ['documento', 'doc']), colValor = findColIndex(header, ['valor']), colSaldo = findColIndex(header, ['saldo']);
   if(colData === -1 || colDesc === -1 || colValor === -1) throw new Error('O extrato "' + arquivo + '" não tem as colunas Data, Descrição e Valor.');
-  var pix = [], ultimaData = null;
+  var pix = [], ultimaData = null, saldoAnterior = null, movimentos = [];
   for(var i = headerIdx + 1; i < matrix.length; i++){
     var row = matrix[i] || [];
     var primeira = normalizeText(row.find(function(c){ return texto(c); }) || '');
@@ -1522,6 +1522,11 @@ function parseExtratoPix(matrix, opcoes){
     var data = parseDateAny(row[colData]);
     if(data) ultimaData = data;
     var descricao = texto(row[colDesc]);
+    if(colSaldo !== -1){
+      var saldoLinha = parseValorBR(row[colSaldo]), valorLinha = parseValorBR(row[colValor]);
+      if(/^SALDO ANTERIOR/.test(normalizeText(descricao))){ if(Number.isFinite(saldoLinha)) saldoAnterior = cents(saldoLinha); }
+      else if(data && Number.isFinite(valorLinha) && Number.isFinite(saldoLinha)) movimentos.push({ i: i, valor: cents(valorLinha), saldo: cents(saldoLinha) });
+    }
     if(!/^RECEBIMENTO PIX\b/.test(normalizeText(descricao))) continue;
     var valor = parseValorBR(row[colValor]);
     if(!Number.isFinite(valor) || valor <= 0) continue;
@@ -1530,10 +1535,27 @@ function parseExtratoPix(matrix, opcoes){
     pix.push({
       arquivo: arquivo, conta: conta, linha: primeiraLinha + i, data: data || ultimaData,
       descricao: descricao, pagador: pagador, pagadorDoc: doc ? doc[1] : '', pagadorNome: doc ? doc[2].trim() : pagador,
-      documento: colDoc !== -1 ? texto(row[colDoc]) : '', valor: valor, centavos: cents(valor)
+      documento: colDoc !== -1 ? texto(row[colDoc]) : '', valor: valor, centavos: cents(valor), _i: i
     });
   }
-  return { arquivo: arquivo, conta: conta, associado: associado, periodo: periodo, pix: pix };
+  // Ordem do banco: o saldo de cada lançamento é o saldo do anterior + o valor dele. Se as linhas
+  // foram reordenadas (ex.: coluna classificada no Excel), a ordem é refeita encadeando os saldos
+  // a partir do "Saldo Anterior". A hora estimada de cada Pix depende dessa ordem.
+  var ordem = 'banco', seq = new Map();
+  movimentos.forEach(function(m, k){ seq.set(m.i, k); });
+  var encadeado = movimentos.every(function(m, k){ var antes = k ? movimentos[k - 1].saldo : saldoAnterior; return antes === null || antes + m.valor === m.saldo; });
+  if(movimentos.length && !encadeado){
+    var restantes = movimentos.slice(), atual = saldoAnterior, refeita = [];
+    while(restantes.length && atual !== null){
+      var k = restantes.findIndex(function(m){ return atual + m.valor === m.saldo; });
+      if(k === -1) break;
+      refeita.push(restantes[k]); atual = restantes[k].saldo; restantes.splice(k, 1);
+    }
+    if(!restantes.length){ ordem = 'refeita'; seq = new Map(); refeita.forEach(function(m, n){ seq.set(m.i, n); }); }
+    else ordem = 'desconhecida';
+  } else if(!movimentos.length) ordem = colSaldo === -1 ? 'sem saldo' : 'banco';
+  pix.forEach(function(p){ p.seq = seq.has(p._i) ? seq.get(p._i) : p._i; delete p._i; });
+  return { arquivo: arquivo, conta: conta, associado: associado, periodo: periodo, pix: pix, ordem: ordem };
 }
 
 // Cada Pix é usado uma vez, só no período da Relação e na data da venda. Ordem:
@@ -1553,11 +1575,17 @@ function conciliarPix(relacao, extratos){
     else if(ex.periodo && (ex.periodo.inicio > periodo.inicio || ex.periodo.fim < periodo.fim)) avisos.push('O extrato da conta ' + c.conta + ' (' + ex.arquivo + ') vai de ' + pixPeriodoTexto(ex.periodo) + ' e não cobre a data da Relação (' + pixPeriodoTexto(periodo) + ').');
   });
   function noPeriodo(data){ return !!data && data >= periodo.inicio && data <= periodo.fim; }
+  var semOrdem = new Set();
+  porConta.forEach(function(ex){
+    if(ex.ordem === 'refeita') avisos.push('O extrato da conta ' + ex.conta + ' (' + ex.arquivo + ') não estava na ordem do banco: as linhas foram reordenadas (por exemplo, classificando uma coluna no Excel). A ordem original foi refeita pela coluna Saldo; as linhas citadas continuam sendo as do arquivo. Para evitar este aviso, use o extrato como sai do Sicredi.');
+    if(ex.ordem === 'desconhecida'){ semOrdem.add(ex.conta); avisos.push('O extrato da conta ' + ex.conta + ' (' + ex.arquivo + ') não está na ordem do banco e não deu para refazer a ordem pelo saldo. Os casamentos por horário desta conta foram desligados: baixe de novo o extrato do Sicredi, sem reordenar.'); }
+  });
+  function ordemPix(a, b){ return (a.seq != null ? a.seq : a.linha) - (b.seq != null ? b.seq : b.linha); }
 
   var pix = [];
   PIX_CONTAS.forEach(function(c){
     var ex = porConta.get(c.conta);
-    if(ex) ex.pix.slice().sort(function(a, b){ return a.linha - b.linha; }).forEach(function(p){ pix.push(Object.assign({}, p, { venda: null })); });
+    if(ex) ex.pix.slice().sort(ordemPix).forEach(function(p){ pix.push(Object.assign({}, p, { venda: null })); });
   });
   pix.forEach(function(p, i){ p.id = pixId('E', i + 1); p.noPeriodo = noPeriodo(p.data); });
 
@@ -1568,7 +1596,7 @@ function conciliarPix(relacao, extratos){
   function pagador(p){ return p.pagadorDoc || normalizeText(p.pagadorNome); }
   function umPix(venda, conta, tolerancia){
     var opcoes = livres(conta, venda.data).filter(function(p){ return Math.abs(p.centavos - venda.centavos) <= tolerancia; });
-    opcoes.sort(function(a, b){ return Math.abs(a.centavos - venda.centavos) - Math.abs(b.centavos - venda.centavos) || a.linha - b.linha; });
+    opcoes.sort(function(a, b){ return Math.abs(a.centavos - venda.centavos) - Math.abs(b.centavos - venda.centavos) || ordemPix(a, b); });
     return opcoes.length ? [opcoes[0]] : null;
   }
   function doisPix(venda, conta, tolerancia){
@@ -1605,22 +1633,25 @@ function conciliarPix(relacao, extratos){
   function hhmm(m){ return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
   // Âncoras: venda de balcão casada com um único Pix, até 5 centavos, cujo valor aparece
   // uma vez só na conta naquele dia. Dão a hora aproximada das linhas do extrato.
+  function posicao(p){ return p.seq != null ? p.seq : p.linha; }
   function ancoras(conta, data){
+    if(semOrdem.has(conta)) return [];
     return vendas.filter(function(v){
       if(v.delivery || v.pix.length !== 1 || minutos(v.hora) === null) return false;
       var p = v.pix[0];
       if(p.conta !== conta || p.data !== data || Math.abs(p.centavos - v.centavos) > PIX_TOLERANCIA_CENTAVOS) return false;
       return pix.filter(function(x){ return x.noPeriodo && x.conta === conta && x.data === data && x.centavos === p.centavos; }).length === 1;
-    }).map(function(v){ return { linha: v.pix[0].linha, min: minutos(v.hora) }; }).sort(function(a, b){ return a.linha - b.linha; });
+    }).map(function(v){ return { pos: posicao(v.pix[0]), min: minutos(v.hora) }; }).sort(function(a, b){ return a.pos - b.pos; });
   }
   var cacheAncoras = {};
   function janela(p){
     var chave = p.conta + '|' + p.data;
     if(!cacheAncoras[chave]) cacheAncoras[chave] = ancoras(p.conta, p.data);
     var lista = cacheAncoras[chave], antes = null, depois = null;
+    var pos = posicao(p);
     lista.forEach(function(a){
-      if(a.linha < p.linha && (!antes || a.linha > antes.linha)) antes = a;
-      if(a.linha > p.linha && (!depois || a.linha < depois.linha)) depois = a;
+      if(a.pos < pos && (!antes || a.pos > antes.pos)) antes = a;
+      if(a.pos > pos && (!depois || a.pos < depois.pos)) depois = a;
     });
     return { de: antes ? antes.min : null, ate: depois ? depois.min : null };
   }
@@ -1662,7 +1693,7 @@ function conciliarPix(relacao, extratos){
       if(!grupos.has(chave)) grupos.set(chave, { conta: v.conta, data: v.data, centavos: v.centavos });
     });
     grupos.forEach(function(g){
-      var ps = pix.filter(function(p){ return p.noPeriodo && p.conta === g.conta && p.data === g.data && p.centavos === g.centavos && (!p.venda || (p.venda.pix.length === 1 && !p.venda.delivery && p.venda.centavos === g.centavos)); }).sort(function(a, b){ return a.linha - b.linha; });
+      var ps = pix.filter(function(p){ return p.noPeriodo && p.conta === g.conta && p.data === g.data && p.centavos === g.centavos && (!p.venda || (p.venda.pix.length === 1 && !p.venda.delivery && p.venda.centavos === g.centavos)); }).sort(ordemPix);
       if(!ps.length) return;
       var vs = vendas.filter(function(v){ return !v.delivery && v.data === g.data && v.centavos === g.centavos && minutos(v.hora) !== null && (v.pix.length ? ps.includes(v.pix[0]) : v.conta === g.conta); })
         .sort(function(a, b){ return minutos(a.hora) - minutos(b.hora) || a.id.localeCompare(b.id); });
@@ -1708,7 +1739,7 @@ function conciliarPix(relacao, extratos){
         if(d !== null) opcoes.push({ p: p, d: d });
       });
     });
-    opcoes.sort(function(a, b){ return a.d - b.d || a.p.linha - b.p.linha; });
+    opcoes.sort(function(a, b){ return a.d - b.d || ordemPix(a.p, b.p); });
     if(opcoes.length){ opcoes[0].p.venda = venda; venda.pix = [opcoes[0].p]; venda.etapa = 'foraDaRegra'; }
   });
 
@@ -1856,7 +1887,8 @@ function pixLadoALado(r, loja){
     linhas.push({ venda: v, pix: v.pix, situacao: v.status, outraLoja: !daLoja, outraConta: daLoja && !!v.pix.length && v.contaRecebida !== conta, chave: v.data + ' ' + (v.hora || '') });
   });
   r.semVenda.filter(function(p){ return p.conta === conta; }).forEach(function(p){
-    var antes = r.pix.filter(function(x){ return x.conta === conta && x.noPeriodo && x.venda && x.linha < p.linha; }).sort(function(a, b){ return b.linha - a.linha; })[0];
+    var pos = function(x){ return x.seq != null ? x.seq : x.linha; };
+    var antes = r.pix.filter(function(x){ return x.conta === conta && x.noPeriodo && x.venda && pos(x) < pos(p); }).sort(function(a, b){ return pos(b) - pos(a); })[0];
     var chave = antes ? antes.venda.data + ' ' + (antes.venda.hora || '') + '~' : p.data + ' ';
     linhas.push({ venda: null, pix: [p], situacao: p.situacao, compartilhada: compartilhada, chave: chave });
   });
