@@ -10,7 +10,7 @@ function loadEngine(){
   const context = vm.createContext({ window: {}, console });
   const source = fs.readFileSync(path.join(root, 'ferramentas/precificacao/precificacao.js'), 'utf8');
   const engine = source.slice(0, source.indexOf('/* ======================== INTERFACE'));
-  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, ehFralda, nomeCartaz, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
+  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, ehFralda, nomeCartaz, normEan, consultarCodigo, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
   return context.window.__tool_init_precificacao();
 }
 module.exports = { loadEngine };
@@ -222,6 +222,27 @@ test('fraldas: reconhece pelo nome e escreve o nome por extenso no cartaz', () =
   assert.equal(e.nomeCartaz('ABS BIGFRAL PLUS REGULAR 20UN'), 'ABSORVENTE BIGFRAL PLUS REGULAR 20 UNIDADES');
   assert.equal(e.nomeCartaz('FRA HUGGIES ROUP HIPZINHA XG42UN'), 'FRALDA HUGGIES ROUPINHA HIPZINHA XG 42 UNIDADES');
   assert.equal(e.nomeCartaz('FRA BABYSEC SHORT HIPER G 48'), 'FRALDA BABYSEC SHORT HIPER G 48');
+});
+
+test('consulta: acha o produto pelo EAN (com ou sem zero) ou pelo código, hoje primeiro e a base depois', () => {
+  const linhas = [
+    { loja: 1, codigo: '19309', ean: '7896104998744', descricao: 'FRA BIGFRAL MOVIMENT G/XG 16UN', classificacao: 'PERFUMARIA', estoque: 1, por: 59.99, de: 64.99, tipo: 'down' },
+    { loja: 3, codigo: '19309', ean: '07896104998744', descricao: 'FRA BIGFRAL MOVIMENT G/XG 16UN', classificacao: 'PERFUMARIA', estoque: 11, por: 59.99, de: 59.99, tipo: 'eq' }
+  ];
+  const base = new Map([
+    ['1|19309', { loja: 1, codigo: '19309', ean: '7896104998744', descricao: 'FRA BIGFRAL MOVIMENT G/XG 16UN', estoque: 2, venda: 64.99 }],
+    ['6|19309', { loja: 6, codigo: '19309', ean: '7896104998744', descricao: 'FRA BIGFRAL MOVIMENT G/XG 16UN', estoque: 16, venda: 59.99 }],
+    ['1|111', { loja: 1, codigo: '111', ean: '7891000000001', descricao: 'OUTRO', estoque: 3, venda: 9.99 }]
+  ]);
+  assert.equal(e.normEan('07896104998744'), '7896104998744');
+  const r = e.consultarCodigo('07896104998744', linhas, base);
+  assert.equal(r.codigo, '19309');
+  assert.deepEqual(simples(r.lojas.map(l => [l.loja, l.preco, l.estoque, l.fonte, l.de])),
+    [[1, 59.99, 1, 'hoje', 64.99], [3, 59.99, 11, 'hoje', null], [6, 59.99, 16, 'base', null]], 'loja sem planilha hoje usa a base');
+  assert.equal(e.consultarCodigo('19309', linhas, base).codigo, '19309', 'código interno também serve');
+  assert.equal(e.consultarCodigo('7891000000001', [], base).descricao, 'OUTRO', 'só com a base carregada');
+  assert.equal(e.consultarCodigo('7899999999999', linhas, base), null);
+  assert.equal(e.consultarCodigo('', linhas, base), null);
 });
 
 test('data: reconhece datas em vários formatos e ignora datas impossíveis', () => {

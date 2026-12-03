@@ -310,6 +310,32 @@ function paginar(grupos, lw, lh, papel){
   return { folhas: folhas, colunas: colunas, porFolha: colunas * linhasQueCabem(p.titulo), largura: largura, altura: altura };
 }
 
+// Consulta por código de barras: acha o produto nas planilhas de hoje (S.linhas) e, se não houver,
+// na base. Aceita o EAN (com ou sem zeros à esquerda) ou o código interno do Infarma.
+function normEan(c){ return String(c == null ? '' : c).replace(/\D/g, '').replace(/^0+/, ''); }
+function consultarCodigo(lido, linhas, base){
+  var alvo = normEan(lido), bruto = String(lido == null ? '' : lido).trim();
+  if(!alvo && !bruto) return null;
+  function bate(r){ return (alvo.length >= 8 && normEan(r.ean) === alvo) || String(r.codigo) === bruto; }
+  var porLoja = {}, produto = null;
+  (linhas || []).forEach(function(r){
+    if(!bate(r)) return;
+    produto = produto || r;
+    porLoja[r.loja] = { loja: r.loja, preco: r.por, estoque: r.estoque, tipo: r.tipo, de: r.tipo === 'down' ? r.de : null, fonte: 'hoje' };
+  });
+  if(base) base.forEach(function(r){
+    if(!bate(r)) return;
+    produto = produto || r;
+    if(!porLoja[r.loja]) porLoja[r.loja] = { loja: r.loja, preco: r.venda, estoque: r.estoque, tipo: null, de: null, fonte: 'base' };
+  });
+  if(!produto) return null;
+  return {
+    codigo: String(produto.codigo), ean: produto.ean || (alvo.length >= 8 ? alvo : ''), descricao: produto.descricao,
+    classificacao: produto.classificacao || '',
+    lojas: Object.keys(porLoja).map(function(k){ return porLoja[k]; }).sort(function(a, b){ return a.loja - b.loja; })
+  };
+}
+
 /* ======================== INTERFACE ======================== */
 
 var LOGO_URL = 'ferramentas/precificacao/logo_etiqueta.png';
@@ -892,6 +918,152 @@ el('precChkAll').addEventListener('change', function(e){
 el('btnPrecCsv').addEventListener('click', exportarLista);
 el('btnPrecBase').addEventListener('click', baixarBase);
 el('btnPrecPrint').addEventListener('click', imprimir);
+
+/* ---------- Consultar produto pelo código de barras (leitor USB ou câmera) ---------- */
+var ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/umd/zxing-browser.min.js';
+var SCAN = { modo: 'usb', parar: null, fotos: new Map() };
+function scanModoInicial(){
+  try{ var m = localStorage.getItem('precScanModo'); if(m === 'usb' || m === 'camera') return m; }catch(e){}
+  return ('ontouchstart' in window && navigator.mediaDevices) ? 'camera' : 'usb';
+}
+function abrirScan(){
+  el('precScan').hidden = false;
+  document.body.classList.add('prec-scan-aberto');
+  scanModo(scanModoInicial());
+}
+function fecharScan(){
+  pararCamera();
+  el('precScan').hidden = true;
+  document.body.classList.remove('prec-scan-aberto');
+}
+function scanModo(m){
+  SCAN.modo = m;
+  try{ localStorage.setItem('precScanModo', m); }catch(e){}
+  el('scanBtnUsb').classList.toggle('on', m === 'usb');
+  el('scanBtnCam').classList.toggle('on', m === 'camera');
+  el('scanUsb').hidden = m !== 'usb';
+  el('scanCam').hidden = m !== 'camera';
+  if(m === 'usb'){ pararCamera(); setTimeout(function(){ el('scanInput').focus(); el('scanInput').select(); }, 30); }
+  else iniciarCamera();
+}
+function pararCamera(){
+  if(SCAN.parar){ try{ SCAN.parar(); }catch(e){} SCAN.parar = null; }
+  var v = el('scanVideo');
+  if(v && v.srcObject){ v.srcObject.getTracks().forEach(function(t){ t.stop(); }); v.srcObject = null; }
+}
+function carregarZxing(){
+  if(window.ZXingBrowser) return Promise.resolve();
+  if(carregarZxing.p) return carregarZxing.p;
+  carregarZxing.p = new Promise(function(ok, falha){
+    var s = document.createElement('script');
+    s.src = ZXING_URL; s.onload = ok; s.onerror = function(){ carregarZxing.p = null; falha(new Error('sem internet para carregar o leitor')); };
+    document.head.appendChild(s);
+  });
+  return carregarZxing.p;
+}
+function iniciarCamera(){
+  pararCamera();
+  var st = el('scanCamSt'), video = el('scanVideo');
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    st.textContent = 'Este navegador não libera a câmera. Use o leitor USB ou abra pelo Chrome do celular.'; return;
+  }
+  st.textContent = 'Abrindo a câmera… aponte para o código de barras.';
+  var lido = function(texto){ pararCamera(); if(navigator.vibrate) navigator.vibrate(80); st.textContent = 'Código lido: ' + texto; consultarScan(texto); };
+  var restricoes = { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+  // Leitor nativo do navegador (Chrome no Android); nos outros, a biblioteca ZXing.
+  var nativo = 'BarcodeDetector' in window ? Promise.resolve(window.BarcodeDetector.getSupportedFormats ? window.BarcodeDetector.getSupportedFormats() : [])
+    .then(function(f){ return f.indexOf('ean_13') >= 0 ? new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'upc_a'] }) : null; }).catch(function(){ return null; }) : Promise.resolve(null);
+  nativo.then(function(det){
+    if(det){
+      return navigator.mediaDevices.getUserMedia(restricoes).then(function(stream){
+        video.srcObject = stream; video.play();
+        var vivo = true, t = null;
+        SCAN.parar = function(){ vivo = false; clearTimeout(t); };
+        (function olhar(){
+          if(!vivo) return;
+          det.detect(video).then(function(cods){ if(vivo && cods.length){ lido(cods[0].rawValue); } else t = setTimeout(olhar, 180); })
+            .catch(function(){ t = setTimeout(olhar, 400); });
+        })();
+      });
+    }
+    return carregarZxing().then(function(){
+      var leitor = new window.ZXingBrowser.BrowserMultiFormatReader();
+      return leitor.decodeFromConstraints(restricoes, video, function(res){ if(res) lido(res.getText()); })
+        .then(function(ctrl){ SCAN.parar = function(){ ctrl.stop(); }; });
+    });
+  }).catch(function(e){
+    st.textContent = /Permission|NotAllowed/i.test(e && (e.name + e.message)) ? 'A câmera foi bloqueada. Libere o acesso à câmera nas permissões do site e toque em "Câmera" de novo.'
+      : 'Não deu para abrir a câmera (' + (e && e.message || e) + '). Use o leitor USB.';
+  });
+}
+function consultarScan(texto){
+  texto = String(texto || '').trim();
+  if(!texto) return;
+  var r = consultarCodigo(texto, S.linhas, S.base), box = el('scanRes');
+  var ean = r && r.ean ? normEan(r.ean) : (normEan(texto).length >= 8 ? normEan(texto) : '');
+  var temDados = S.linhas.length || (S.base && S.base.size);
+  var h = '<div class="scan-foto" id="scanFoto"><span class="muted">Procurando a foto…</span></div><div class="scan-info">';
+  if(r){
+    h += '<h4>' + esc(nomeEtiqueta(r.descricao)) + '</h4><div class="scan-ids">Cód. <b>' + esc(r.codigo) + '</b>' + (r.ean ? ' · EAN ' + esc(r.ean) : '') +
+      (r.classificacao ? ' · ' + esc(r.classificacao) : '') + '</div>' +
+      '<table class="scan-lojas"><thead><tr><th>Loja</th><th>Preço</th><th>Estoque</th></tr></thead><tbody>' +
+      r.lojas.map(function(l){
+        var sit = l.tipo && TIPOS[l.tipo] && l.tipo !== 'eq' ? ' <span class="pill ' + TIPOS[l.tipo][1] + '">' + TIPOS[l.tipo][0] + '</span>' : '';
+        return '<tr><td>' + esc(nomeLoja(l.loja)) + '</td><td>' + (l.de != null ? '<s>' + brl(l.de) + '</s> ' : '') + '<b>R$ ' + brl(l.preco) + '</b>' + sit +
+          '</td><td>' + (l.estoque || 0).toLocaleString('pt-BR') + (l.fonte === 'base' ? ' <small class="muted">(base)</small>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<div class="scan-acoes"><button type="button" class="btn btn-primary prec-btn-sm" id="scanEtq">Fazer etiqueta manual</button>';
+  } else {
+    h += '<h4>' + (temDados ? 'Produto não encontrado nos arquivos carregados' : 'Nenhum arquivo carregado') + '</h4><div class="scan-ids">Código lido: <b>' + esc(texto) + '</b></div>' +
+      '<p class="muted">' + (temDados ? 'Confira se o produto tem estoque em alguma loja (a planilha só traz o que tem saldo).' : 'Carregue a base ou as planilhas do dia para ver preço e estoque das lojas. A foto aparece mesmo assim.') + '</p><div class="scan-acoes">';
+  }
+  if(ean) h += '<a class="btn btn-ghost prec-btn-sm" target="_blank" rel="noopener" href="https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(ean) + '">Google Imagens</a>' +
+    '<a class="btn btn-ghost prec-btn-sm" target="_blank" rel="noopener" href="https://cosmos.bluesoft.com.br/produtos/' + encodeURIComponent(ean) + '">Ver na Cosmos</a>';
+  h += '</div></div>';
+  box.innerHTML = h; box.hidden = false;
+  if(r) el('scanEtq').addEventListener('click', function(){
+    var loja = r.lojas.length === 1 ? r.lojas[0].loja : (S.loja !== 'todas' ? Number(S.loja) : (r.lojas[0] && r.lojas[0].loja));
+    fecharScan();
+    if(loja && el('pmLoja').querySelector('option[value="' + loja + '"]')) el('pmLoja').value = String(loja);
+    el('pmCodigo').value = r.codigo; preencherPeloCodigo();
+    if(!el('pmEan').value && r.ean) el('pmEan').value = r.ean;
+    if(!el('pmDesc').value) el('pmDesc').value = nomeEtiqueta(r.descricao);
+    el('precManualForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  mostrarFoto(ean);
+  if(SCAN.modo === 'usb'){ el('scanInput').value = texto; el('scanInput').select(); }
+}
+// Foto: 1º Cosmos (Bluesoft, base brasileira), 2º Open Products/Beauty Facts (base aberta), senão um aviso.
+function mostrarFoto(ean){
+  var box = el('scanFoto');
+  function poe(url, credito){ if(el('scanFoto') !== box) return; box.innerHTML = '<img src="' + esc(url) + '" alt="Foto do produto"><small>' + esc(credito) + '</small>'; }
+  function semFoto(){ if(el('scanFoto') === box) box.innerHTML = '<span class="muted">Sem foto nas bases públicas.' + (ean ? ' Use o botão Google Imagens.' : '') + '</span>'; }
+  if(!ean){ semFoto(); return; }
+  var ean13 = ean.length < 13 ? ('0000000000000' + ean).slice(-13) : ean;
+  if(SCAN.fotos.has(ean)){ var f = SCAN.fotos.get(ean); if(f) poe(f.url, f.credito); else semFoto(); return; }
+  function guarda(url, credito){ SCAN.fotos.set(ean, url ? { url: url, credito: credito } : null); if(url) poe(url, credito); else semFoto(); }
+  function openFacts(){
+    var ctl = window.AbortController ? new AbortController() : null, t = setTimeout(function(){ if(ctl) ctl.abort(); }, 7000);
+    fetch('https://world.openfoodfacts.org/api/v2/product/' + ean13 + '?product_type=all&fields=image_front_url,image_url', ctl ? { signal: ctl.signal } : undefined)
+      .then(function(res){ return res.ok ? res.json() : null; })
+      .then(function(j){ clearTimeout(t); var p = j && j.product; var url = p && (p.image_front_url || p.image_url); guarda(url || null, 'Foto: Open Facts'); })
+      .catch(function(){ clearTimeout(t); guarda(null); });
+  }
+  var img = new Image(), t1 = setTimeout(function(){ img.onload = img.onerror = null; openFacts(); }, 6000);
+  img.onload = function(){ clearTimeout(t1); if(img.naturalWidth > 20) guarda(img.src, 'Foto: Cosmos (Bluesoft)'); else openFacts(); };
+  img.onerror = function(){ clearTimeout(t1); openFacts(); };
+  img.src = 'https://cdn-cosmos.bluesoft.com.br/products/' + ean13;
+}
+el('btnPrecScan').addEventListener('click', abrirScan);
+el('scanFechar').addEventListener('click', fecharScan);
+el('precScan').addEventListener('click', function(e){ if(e.target === el('precScan')) fecharScan(); });
+el('scanBtnUsb').addEventListener('click', function(){ scanModo('usb'); });
+el('scanBtnCam').addEventListener('click', function(){ scanModo('camera'); });
+el('scanInput').addEventListener('keydown', function(e){ if(e.key === 'Enter'){ e.preventDefault(); consultarScan(el('scanInput').value); } });
+el('scanIr').addEventListener('click', function(){ consultarScan(el('scanInput').value); });
+el('scanDeNovo').addEventListener('click', function(){ iniciarCamera(); });
+document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && !el('precScan').hidden) fecharScan(); });
+
 
 window.__tool_destroy_precificacao = function(){
   estiloEtiqueta.remove();

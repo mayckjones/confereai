@@ -2,9 +2,41 @@
 
 <div class="tool-precificacao">
 
+  <div class="prec-topo">
+    <button class="btn btn-ghost prec-btn-sm prec-scan-btn" id="btnPrecScan" type="button" title="Ler o código de barras com o leitor USB ou a câmera do celular">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
+      Consultar produto
+    </button>
+  </div>
+
   <div class="section-head">
     <h2>1. Arquivos do dia</h2>
     <span class="sub">Base de ontem + as 5 planilhas de hoje</span>
+  </div>
+
+  <div class="prec-scan" id="precScan" hidden role="dialog" aria-modal="true" aria-labelledby="scanTitulo">
+    <div class="prec-scan-box">
+      <div class="prec-scan-head">
+        <h3 id="scanTitulo">Consultar produto</h3>
+        <button type="button" class="x" id="scanFechar" aria-label="Fechar">×</button>
+      </div>
+      <div class="prec-scan-modos">
+        <button type="button" id="scanBtnUsb">Leitor USB</button>
+        <button type="button" id="scanBtnCam">Câmera do celular</button>
+      </div>
+      <div id="scanUsb" hidden>
+        <div class="prec-scan-usb">
+          <input type="text" id="scanInput" inputmode="numeric" autocomplete="off" placeholder="Passe o leitor no código de barras">
+          <button type="button" class="btn btn-primary prec-btn-sm" id="scanIr">Consultar</button>
+        </div>
+        <small class="muted">O leitor digita o código e aperta Enter sozinho. Também dá para digitar o EAN ou o código interno.</small>
+      </div>
+      <div id="scanCam" hidden>
+        <div class="prec-scan-video"><video id="scanVideo" playsinline muted></video><span class="mira"></span></div>
+        <div class="prec-scan-camst"><small id="scanCamSt"></small><button type="button" class="btn btn-ghost prec-btn-sm" id="scanDeNovo">Ler outro</button></div>
+      </div>
+      <div class="prec-scan-res" id="scanRes" hidden></div>
+    </div>
   </div>
 
   <div class="prec-steps">
