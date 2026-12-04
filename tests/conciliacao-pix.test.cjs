@@ -192,6 +192,13 @@ test('extrato de conta fora do cadastro ou repetido é recusado', () => {
   assert.throws(() => engine.conciliarPix(rel, [extratoLido('87041-2', []), extratoLido('87041-2', [])]), /dois extratos da conta 87041-2/);
 });
 
+/* ------------------------------------------------------------------ arquivos reais */
+// As provas com os arquivos reais (valores e registros das lojas) ficam em exemplos/provas-reais-pix.cjs,
+// fora do Git junto com os arquivos. Sem elas, aparece um teste pulado.
+const provasReais = path.join(root, 'exemplos/provas-reais-pix.cjs');
+if(fs.existsSync(provasReais)) require(provasReais)({ test, assert, fs, path, root, engine, S, plain, lerLinhasPdf, lerMatrizXls, lerAbasXlsx });
+else test('provas com os arquivos reais', { skip: 'exemplos/provas-reais-pix.cjs não está nesta máquina (fica fora do Git)' }, () => {});
+
 /* ------------------------------------------------------------------ casamento por horário (dados inventados) */
 // O extrato não traz hora: a hora de cada Pix vem das vendas de balcão já casadas sem dúvida
 // (valor único na conta) que ficam antes e depois dele no extrato. Nos extratos inventados
