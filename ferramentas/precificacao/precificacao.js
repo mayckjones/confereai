@@ -54,6 +54,23 @@ function codigoBarras(ean){
   return e.replace(/^0(?=\d{13}$)/, '');
 }
 
+// Barras do EAN-13 (ou UPC-A, com um 0 na frente) como texto de 95 módulos ("1" = barra).
+// Desenhamos o código nós mesmos para poder afinar as barras (a tinta da jato espalha e engrossa).
+var EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+var EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+var EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+var EAN_P = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+function eanBarras(codigo){
+  var c = String(codigo || '').trim();
+  if(/^\d{12}$/.test(c)) c = '0' + c;
+  if(!/^\d{13}$/.test(c) || !eanValido(c)) return null;
+  var par = EAN_P[+c[0]], bits = '101';
+  for(var i = 0; i < 6; i++) bits += (par[i] === 'L' ? EAN_L : EAN_G)[+c[1 + i]];
+  bits += '01010';
+  for(var j = 7; j < 13; j++) bits += EAN_R[+c[j]];
+  return bits + '101';
+}
+
 // Nome que sai na etiqueta: sem o "*" do início e sem o "( P )" do fim.
 function nomeEtiqueta(desc){ return String(desc || '').replace(/^\*+/, '').replace(/\(\s*P\s*\)\s*$/, '').trim(); }
 
@@ -373,6 +390,9 @@ var LABEL_CSS = [
   '.lbl .foot{display:flex;justify-content:space-between;align-items:flex-end;gap:2mm;margin-top:1mm}',
   '.lbl .bcw{display:flex;flex-direction:column;max-width:64%;min-width:0}',
   '.lbl .foot svg{height:calc(var(--s)*9mm);width:auto;max-width:100%}',
+  // EAN desenhado por nós: largura fixa (módulo ~0,32 mm) e margem branca à esquerda para o leitor achar o início.
+  '.lbl .foot svg.ean{width:calc(var(--s)*34mm);height:calc(var(--s)*8.5mm);max-width:none;display:block;fill:#000}',
+  '.lbl .bcw.ean-box{max-width:none;margin-left:calc(var(--s)*1.6mm)}',
   '.lbl .meta{font:400 calc(var(--s)*6pt)/1.2 var(--f-mono);color:#555;text-align:right}',
   '.lbl .meta .cod{font:700 calc(var(--s)*7.5pt)/1 var(--f-mono);color:#000}',
   '.lbl.plain .por .val{font-size:calc(var(--s)*32pt)}',
@@ -386,9 +406,13 @@ var LABEL_CSS = [
   '.lbl.mini .por .rs{font-size:9pt}',
   '.lbl.mini .por .val{font-size:29pt}',
   '.lbl.mini .por .cents{font-size:14pt}',
-  '.lbl.mini .foot{gap:1.5mm}',
+  '.lbl.mini .foot{gap:2.2mm}',
   '.lbl.mini .bcw{max-width:60%}',
   '.lbl.mini .foot svg{height:8mm}',
+  '.lbl.mini .foot svg.ean{width:30mm;height:5.8mm}',
+  '.lbl.mini .bcw.ean-box{margin-left:1.5mm;max-width:none}',
+  '.lbl.mini .ean-num{font:400 5pt/1 var(--f-mono);letter-spacing:.06em;color:#333;text-align:center;margin-top:.5mm}',
+  '.lbl.mini .meta .cod-l{font:400 5.2pt/1.1 var(--f-mono);color:#555}',
   '.lbl.mini .meta{font-size:5.2pt;white-space:nowrap}',
   '.lbl.mini .meta .cod{font-size:6.8pt}',
   '.lbl.mini.promo .prices{gap:1mm}',
@@ -629,18 +653,36 @@ function medidas(){
     escala: Math.max(0.6, Math.min(lw / 66, lh / 36, 1.35)) };
 }
 
+// Cada barra sai 0,25 módulo mais fina (compensa a tinta que espalha no papel) e as barras-guia
+// um pouco mais compridas, como no código impresso nas embalagens.
+var EAN_AFINA = 0.25;
+function svgEan(bits){
+  var guias = { 0: 1, 2: 1, 46: 1, 48: 1, 92: 1, 94: 1 }, r = '', i = 0;
+  while(i < bits.length){
+    if(bits[i] !== '1'){ i++; continue; }
+    var j = i; while(j < bits.length && bits[j] === '1') j++;
+    r += '<rect x="' + (i + EAN_AFINA / 2) + '" y="0" width="' + (j - i - EAN_AFINA) + '" height="' + (guias[i] ? 50 : 45) + '"/>';
+    i = j;
+  }
+  return '<svg class="ean" viewBox="0 0 95 50" preserveAspectRatio="none" aria-hidden="true">' + r + '</svg>';
+}
+
 function htmlEtiqueta(r, i, comBarras, mini){
   var promo = r.tipo === 'down' && r.de != null;
   var partes = r.por.toFixed(2).split('.');
   var off = promo ? Math.round((1 - r.por / r.de) * 100) : 0;
   var barras = comBarras ? codigoBarras(r.ean) : '';
+  var bits = barras ? eanBarras(barras) : null;
+  if(bits && barras.length === 12) barras = '0' + barras;
   return '<div class="lbl ' + (promo ? 'promo' : 'plain') + (mini ? ' mini' : '') + '">' +
     '<div class="top"><img class="logo" src="' + LOGO_URL + '" alt="Rede Lucena"><div class="name">' + esc(nomeEtiqueta(r.descricao)) + '</div></div>' +
     '<div class="prices"><div>' + (promo ? '<div class="de">De <s>R$ ' + brl(r.de) + '</s></div>' : '') +
       '<div class="por"><span class="rs">' + (promo ? 'Por R$' : 'R$') + '</span><span class="val">' + Number(partes[0]).toLocaleString('pt-BR') + '</span><span class="cents">,' + partes[1] + '</span></div></div>' +
       (promo ? '<div class="tr"><span class="tag">Oferta</span>' + (off >= 1 ? '<div class="off">-' + off + '%</div>' : '') + '</div>' : '') + '</div>' +
-    '<div class="foot"><div class="bcw">' + (barras ? '<svg data-code="' + esc(barras) + '"></svg>' : '') + '</div>' +
-      '<div class="meta">' + (r.codigo ? '<span class="cod">Cód. ' + esc(r.codigo) + '</span><br>' : '') + esc(r.ean || '') + '</div></div></div>';
+    '<div class="foot"><div class="bcw' + (bits ? ' ean-box' : '') + '">' + (bits ? svgEan(bits) + (mini ? '<div class="ean-num">' + esc(barras) + '</div>' : '') : (barras ? '<svg data-code="' + esc(barras) + '"></svg>' : '')) + '</div>' +
+      (mini && bits
+        ? '<div class="meta">' + (r.codigo ? '<span class="cod-l">Cód.</span><br><span class="cod">' + esc(r.codigo) + '</span>' : '') + '</div>'
+        : '<div class="meta">' + (r.codigo ? '<span class="cod">Cód. ' + esc(r.codigo) + '</span><br>' : '') + esc(r.ean || '') + '</div>') + '</div></div>';
 }
 
 function htmlCartaz(r){
@@ -960,39 +1002,67 @@ function carregarZxing(){
   });
   return carregarZxing.p;
 }
+// Leitor de código: o nativo do navegador (Chrome no Android) ou a biblioteca ZXing (iPhone e os demais),
+// só para os formatos de produto e com "tentar com mais esforço" ligado.
+function escolherLeitor(){
+  var nativo = 'BarcodeDetector' in window && window.BarcodeDetector.getSupportedFormats
+    ? window.BarcodeDetector.getSupportedFormats().then(function(f){
+        return f.indexOf('ean_13') >= 0 ? new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'code_128'] }) : null;
+      }).catch(function(){ return null; })
+    : Promise.resolve(null);
+  return nativo.then(function(det){
+    if(det) return function(c){ return det.detect(c).then(function(r){ return r.length ? r[0].rawValue : null; }).catch(function(){ return null; }); };
+    return carregarZxing().then(function(){
+      var Z = window.ZXingBrowser, F = Z.BarcodeFormat;
+      var dicas = new Map([[2, [F.EAN_13, F.EAN_8, F.UPC_A, F.CODE_128]], [3, true]]); // 2 = formatos, 3 = mais esforço
+      var leitor = new Z.BrowserMultiFormatReader(dicas);
+      return function(c){ try{ return Promise.resolve(leitor.decodeFromCanvas(c).getText()); }catch(e){ return Promise.resolve(null); } };
+    });
+  });
+}
 function iniciarCamera(){
   pararCamera();
   var st = el('scanCamSt'), video = el('scanVideo');
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-    st.textContent = 'Este navegador não libera a câmera. Use o leitor USB ou abra pelo Chrome do celular.'; return;
+    st.textContent = 'Este navegador não libera a câmera. Use o leitor USB ou digite o Cód. da etiqueta.'; return;
   }
-  st.textContent = 'Abrindo a câmera… aponte para o código de barras.';
-  var lido = function(texto){ pararCamera(); if(navigator.vibrate) navigator.vibrate(80); st.textContent = 'Código lido: ' + texto; consultarScan(texto); };
-  var restricoes = { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
-  // Leitor nativo do navegador (Chrome no Android); nos outros, a biblioteca ZXing.
-  var nativo = 'BarcodeDetector' in window ? Promise.resolve(window.BarcodeDetector.getSupportedFormats ? window.BarcodeDetector.getSupportedFormats() : [])
-    .then(function(f){ return f.indexOf('ean_13') >= 0 ? new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'upc_a'] }) : null; }).catch(function(){ return null; }) : Promise.resolve(null);
-  nativo.then(function(det){
-    if(det){
-      return navigator.mediaDevices.getUserMedia(restricoes).then(function(stream){
-        video.srcObject = stream; video.play();
-        var vivo = true, t = null;
-        SCAN.parar = function(){ vivo = false; clearTimeout(t); };
-        (function olhar(){
-          if(!vivo) return;
-          det.detect(video).then(function(cods){ if(vivo && cods.length){ lido(cods[0].rawValue); } else t = setTimeout(olhar, 180); })
-            .catch(function(){ t = setTimeout(olhar, 400); });
-        })();
-      });
-    }
-    return carregarZxing().then(function(){
-      var leitor = new window.ZXingBrowser.BrowserMultiFormatReader();
-      return leitor.decodeFromConstraints(restricoes, video, function(res){ if(res) lido(res.getText()); })
-        .then(function(ctrl){ SCAN.parar = function(){ ctrl.stop(); }; });
-    });
+  st.textContent = 'Abrindo a câmera…';
+  var vivo = true, t = null, tela = document.createElement('canvas'), g = tela.getContext('2d', { willReadFrequently: true });
+  SCAN.parar = function(){ vivo = false; clearTimeout(t); };
+  var lido = function(texto){ if(!vivo) return; pararCamera(); if(navigator.vibrate) navigator.vibrate(80); st.textContent = 'Código lido: ' + texto; consultarScan(texto); };
+  var restricoes = { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false };
+  Promise.all([navigator.mediaDevices.getUserMedia(restricoes), escolherLeitor()]).then(function(res){
+    var stream = res[0], ler = res[1];
+    if(!vivo){ stream.getTracks().forEach(function(tr){ tr.stop(); }); return; }
+    video.srcObject = stream; video.setAttribute('playsinline', ''); var tocar = video.play(); if(tocar && tocar.catch) tocar.catch(function(){});
+    // Foco contínuo e um pouco de zoom, quando o celular deixa (ajuda com o código pequeno da etiqueta).
+    try{
+      var trilha = stream.getVideoTracks()[0], cap = trilha.getCapabilities ? trilha.getCapabilities() : {}, adv = [];
+      if(cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) adv.push({ focusMode: 'continuous' });
+      if(cap.zoom && cap.zoom.max >= 1.6) adv.push({ zoom: 1.6 });
+      if(adv.length) trilha.applyConstraints({ advanced: adv }).catch(function(){});
+    }catch(e){}
+    st.textContent = 'Deixe o código de barras dentro da moldura, a uns 10 a 15 cm, com boa luz.';
+    var volta = 0;
+    (function olhar(){
+      if(!vivo) return;
+      var vw = video.videoWidth, vh = video.videoHeight;
+      if(!vw || video.readyState < 2){ t = setTimeout(olhar, 200); return; }
+      // Recorta a área da moldura (com folga) do quadro da câmera e amplia; a cada 4 voltas, tenta o quadro inteiro.
+      var dw = video.clientWidth || vw, dh = video.clientHeight || vh, k = Math.max(dw / vw, dh / vh);
+      var visW = dw / k, visH = dh / k, x0 = (vw - visW) / 2, y0 = (vh - visH) / 2;
+      var sx = x0 + visW * 0.05, sy = y0 + visH * 0.26, sw = visW * 0.9, sh = visH * 0.48;
+      if(++volta % 4 === 0){ sx = 0; sy = 0; sw = vw; sh = vh; }
+      var esc = Math.min(2.5, Math.max(1, 1400 / sw));
+      tela.width = Math.round(sw * esc); tela.height = Math.round(sh * esc);
+      g.imageSmoothingEnabled = true;
+      g.drawImage(video, sx, sy, sw, sh, 0, 0, tela.width, tela.height);
+      ler(tela).then(function(txt){ if(txt) lido(txt); else if(vivo) t = setTimeout(olhar, 120); });
+    })();
   }).catch(function(e){
-    st.textContent = /Permission|NotAllowed/i.test(e && (e.name + e.message)) ? 'A câmera foi bloqueada. Libere o acesso à câmera nas permissões do site e toque em "Câmera" de novo.'
-      : 'Não deu para abrir a câmera (' + (e && e.message || e) + '). Use o leitor USB.';
+    SCAN.parar = null;
+    st.textContent = /Permission|NotAllowed/i.test(e && (e.name + e.message)) ? 'A câmera foi bloqueada. Libere o acesso à câmera nas permissões do site e toque em "Câmera do celular" de novo.'
+      : 'Não deu para abrir a câmera (' + (e && e.message || e) + '). Use o leitor USB ou digite o Cód. da etiqueta.';
   });
 }
 function consultarScan(texto){
