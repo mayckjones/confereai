@@ -54,23 +54,6 @@ function codigoBarras(ean){
   return e.replace(/^0(?=\d{13}$)/, '');
 }
 
-// Barras do EAN-13 (ou UPC-A, com um 0 na frente) como texto de 95 módulos ("1" = barra).
-// Desenhamos o código nós mesmos para poder afinar as barras (a tinta da jato espalha e engrossa).
-var EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
-var EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
-var EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
-var EAN_P = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
-function eanBarras(codigo){
-  var c = String(codigo || '').trim();
-  if(/^\d{12}$/.test(c)) c = '0' + c;
-  if(!/^\d{13}$/.test(c) || !eanValido(c)) return null;
-  var par = EAN_P[+c[0]], bits = '101';
-  for(var i = 0; i < 6; i++) bits += (par[i] === 'L' ? EAN_L : EAN_G)[+c[1 + i]];
-  bits += '01010';
-  for(var j = 7; j < 13; j++) bits += EAN_R[+c[j]];
-  return bits + '101';
-}
-
 // Nome que sai na etiqueta: sem o "*" do início e sem o "( P )" do fim.
 function nomeEtiqueta(desc){ return String(desc || '').replace(/^\*+/, '').replace(/\(\s*P\s*\)\s*$/, '').trim(); }
 
@@ -390,9 +373,6 @@ var LABEL_CSS = [
   '.lbl .foot{display:flex;justify-content:space-between;align-items:flex-end;gap:2mm;margin-top:1mm}',
   '.lbl .bcw{display:flex;flex-direction:column;max-width:64%;min-width:0}',
   '.lbl .foot svg{height:calc(var(--s)*9mm);width:auto;max-width:100%}',
-  // EAN desenhado por nós: largura fixa (módulo ~0,32 mm) e margem branca à esquerda para o leitor achar o início.
-  '.lbl .foot svg.ean{width:calc(var(--s)*34mm);height:calc(var(--s)*8.5mm);max-width:none;display:block;fill:#000}',
-  '.lbl .bcw.ean-box{max-width:none;margin-left:calc(var(--s)*1.6mm)}',
   '.lbl .meta{font:400 calc(var(--s)*6pt)/1.2 var(--f-mono);color:#555;text-align:right}',
   '.lbl .meta .cod{font:700 calc(var(--s)*7.5pt)/1 var(--f-mono);color:#000}',
   '.lbl.plain .por .val{font-size:calc(var(--s)*32pt)}',
@@ -406,13 +386,9 @@ var LABEL_CSS = [
   '.lbl.mini .por .rs{font-size:9pt}',
   '.lbl.mini .por .val{font-size:29pt}',
   '.lbl.mini .por .cents{font-size:14pt}',
-  '.lbl.mini .foot{gap:2.2mm}',
+  '.lbl.mini .foot{gap:1.5mm}',
   '.lbl.mini .bcw{max-width:60%}',
   '.lbl.mini .foot svg{height:8mm}',
-  '.lbl.mini .foot svg.ean{width:30mm;height:5.8mm}',
-  '.lbl.mini .bcw.ean-box{margin-left:1.5mm;max-width:none}',
-  '.lbl.mini .ean-num{font:400 5pt/1 var(--f-mono);letter-spacing:.06em;color:#333;text-align:center;margin-top:.5mm}',
-  '.lbl.mini .meta .cod-l{font:400 5.2pt/1.1 var(--f-mono);color:#555}',
   '.lbl.mini .meta{font-size:5.2pt;white-space:nowrap}',
   '.lbl.mini .meta .cod{font-size:6.8pt}',
   '.lbl.mini.promo .prices{gap:1mm}',
@@ -653,36 +629,18 @@ function medidas(){
     escala: Math.max(0.6, Math.min(lw / 66, lh / 36, 1.35)) };
 }
 
-// Cada barra sai 0,25 módulo mais fina (compensa a tinta que espalha no papel) e as barras-guia
-// um pouco mais compridas, como no código impresso nas embalagens.
-var EAN_AFINA = 0.25;
-function svgEan(bits){
-  var guias = { 0: 1, 2: 1, 46: 1, 48: 1, 92: 1, 94: 1 }, r = '', i = 0;
-  while(i < bits.length){
-    if(bits[i] !== '1'){ i++; continue; }
-    var j = i; while(j < bits.length && bits[j] === '1') j++;
-    r += '<rect x="' + (i + EAN_AFINA / 2) + '" y="0" width="' + (j - i - EAN_AFINA) + '" height="' + (guias[i] ? 50 : 45) + '"/>';
-    i = j;
-  }
-  return '<svg class="ean" viewBox="0 0 95 50" preserveAspectRatio="none" aria-hidden="true">' + r + '</svg>';
-}
-
 function htmlEtiqueta(r, i, comBarras, mini){
   var promo = r.tipo === 'down' && r.de != null;
   var partes = r.por.toFixed(2).split('.');
   var off = promo ? Math.round((1 - r.por / r.de) * 100) : 0;
   var barras = comBarras ? codigoBarras(r.ean) : '';
-  var bits = barras ? eanBarras(barras) : null;
-  if(bits && barras.length === 12) barras = '0' + barras;
   return '<div class="lbl ' + (promo ? 'promo' : 'plain') + (mini ? ' mini' : '') + '">' +
     '<div class="top"><img class="logo" src="' + LOGO_URL + '" alt="Rede Lucena"><div class="name">' + esc(nomeEtiqueta(r.descricao)) + '</div></div>' +
     '<div class="prices"><div>' + (promo ? '<div class="de">De <s>R$ ' + brl(r.de) + '</s></div>' : '') +
       '<div class="por"><span class="rs">' + (promo ? 'Por R$' : 'R$') + '</span><span class="val">' + Number(partes[0]).toLocaleString('pt-BR') + '</span><span class="cents">,' + partes[1] + '</span></div></div>' +
       (promo ? '<div class="tr"><span class="tag">Oferta</span>' + (off >= 1 ? '<div class="off">-' + off + '%</div>' : '') + '</div>' : '') + '</div>' +
-    '<div class="foot"><div class="bcw' + (bits ? ' ean-box' : '') + '">' + (bits ? svgEan(bits) + (mini ? '<div class="ean-num">' + esc(barras) + '</div>' : '') : (barras ? '<svg data-code="' + esc(barras) + '"></svg>' : '')) + '</div>' +
-      (mini && bits
-        ? '<div class="meta">' + (r.codigo ? '<span class="cod-l">Cód.</span><br><span class="cod">' + esc(r.codigo) + '</span>' : '') + '</div>'
-        : '<div class="meta">' + (r.codigo ? '<span class="cod">Cód. ' + esc(r.codigo) + '</span><br>' : '') + esc(r.ean || '') + '</div>') + '</div></div>';
+    '<div class="foot"><div class="bcw">' + (barras ? '<svg data-code="' + esc(barras) + '"></svg>' : '') + '</div>' +
+      '<div class="meta">' + (r.codigo ? '<span class="cod">Cód. ' + esc(r.codigo) + '</span><br>' : '') + esc(r.ean || '') + '</div></div></div>';
 }
 
 function htmlCartaz(r){

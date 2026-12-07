@@ -10,7 +10,7 @@ function loadEngine(){
   const context = vm.createContext({ window: {}, console });
   const source = fs.readFileSync(path.join(root, 'ferramentas/precificacao/precificacao.js'), 'utf8');
   const engine = source.slice(0, source.indexOf('/* ======================== INTERFACE'));
-  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, eanBarras, nomeEtiqueta, ehFralda, nomeCartaz, normEan, consultarCodigo, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
+  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, ehFralda, nomeCartaz, normEan, consultarCodigo, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
   return context.window.__tool_init_precificacao();
 }
 module.exports = { loadEngine };
@@ -243,16 +243,6 @@ test('consulta: acha o produto pelo EAN (com ou sem zero) ou pelo código, hoje 
   assert.equal(e.consultarCodigo('7891000000001', [], base).descricao, 'OUTRO', 'só com a base carregada');
   assert.equal(e.consultarCodigo('7899999999999', linhas, base), null);
   assert.equal(e.consultarCodigo('', linhas, base), null);
-});
-
-test('código de barras: monta as barras do EAN-13 (e do UPC-A com 0 na frente) e recusa código inválido', () => {
-  const b = e.eanBarras('7891010781668');
-  assert.equal(b, '10101101110010111001100101001110011001010011101010100010010010001100110101000010100001001000101');
-  assert.equal(b.length, 95);
-  assert.equal(e.eanBarras('891010781668'), e.eanBarras('0891010781668'), 'UPC-A vira EAN-13 com 0');
-  assert.equal(e.eanBarras('7891010781669'), null, 'dígito verificador errado');
-  assert.equal(e.eanBarras('12345678'), null, 'EAN-8 fica com o desenho antigo');
-  assert.equal(e.eanBarras(''), null);
 });
 
 test('data: reconhece datas em vários formatos e ignora datas impossíveis', () => {
