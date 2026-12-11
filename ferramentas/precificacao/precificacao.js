@@ -697,10 +697,16 @@ function renderEtiquetas(){
   sheet.classList.toggle('cartazes', quais === 'fraldas');
   if(quais === 'fraldas'){ renderCartazes(linhas, sheet); return; }
   if(quais === 'manuais') linhas = [];
+  // Fraldas viram cartaz A4 deitado sozinhas (no papel A4); o resto sai como etiqueta normal.
+  var autoCartaz = !md.termica && el('precFraldaCartaz').checked, cartazItens = [];
+  if(autoCartaz){
+    linhas = linhas.filter(function(r){ if(ehFralda(r.descricao)){ cartazItens.push(r); return false; } return true; });
+  }
   var grupos = [];
   if(quais !== 'lista'){
     var manuais = S.manuais.slice().sort(function(a, b){ return (a.loja || 0) - (b.loja || 0); });
     manuais.forEach(function(r, i){
+      if(autoCartaz && ehFralda(r.descricao)){ for(var k = 0; k < r.quantidade; k++) cartazItens.unshift(r); return; }
       var titulo = 'ETIQUETAS MANUAIS · ' + (r.loja ? nomeLoja(r.loja) : 'SEM LOJA');
       var g = grupos[grupos.length - 1];
       if(!g || g.titulo !== titulo){ g = { titulo: titulo, html: [] }; grupos.push(g); }
@@ -715,6 +721,7 @@ function renderEtiquetas(){
     if(!g || g.loja !== r.loja){ g = { loja: r.loja, titulo: nomeLoja(r.loja), html: [] }; grupos.push(g); }
     g.html.push(htmlEtiqueta(r, i, comBarras, md.mini));
   });
+  cartazItens.sort(function(a, b){ return (a.loja || 0) - (b.loja || 0) || a.descricao.localeCompare(b.descricao); });
   var total = grupos.reduce(function(t, g){ return t + g.html.length; }, 0);
   el('precLblCount').textContent = foraDoLimite > 0
     ? total.toLocaleString('pt-BR') + ' de ' + (total + foraDoLimite).toLocaleString('pt-BR')
@@ -732,8 +739,12 @@ function renderEtiquetas(){
   sheet.style.setProperty('--fw', pag.largura + 'mm');
   sheet.style.setProperty('--fh', pag.altura + 'mm');
   sheet.style.setProperty('--fm', papel.margem + 'mm');
-  el('precFolhas').hidden = !nFolhas;
-  el('precFolhas').textContent = nFolhas.toLocaleString('pt-BR') + (nFolhas > 1 ? ' folhas ' : ' folha ') + papel.nome;
+  var nCartaz = cartazItens.length;
+  el('precFolhas').hidden = !nFolhas && !nCartaz;
+  el('precFolhas').textContent = [
+    nFolhas ? nFolhas.toLocaleString('pt-BR') + (nFolhas > 1 ? ' folhas ' : ' folha ') + papel.nome : '',
+    nCartaz ? nCartaz.toLocaleString('pt-BR') + (nCartaz > 1 ? ' cartazes de fralda' : ' cartaz de fralda') + ' (A4 deitado)' : ''
+  ].filter(Boolean).join(' + ');
   var dt = dataAtual(), outroDia = dt.data !== dataHoje();
   el('precData').value = dataIso(dt.data);
   el('precDataOrig').textContent = dt.origem + (outroDia ? ' · não é a data de hoje' : '');
@@ -744,8 +755,12 @@ function renderEtiquetas(){
         b.total + ' etiqueta' + (b.total > 1 ? 's' : '') + '</span></h3>' +
         '<div class="grid" style="grid-template-columns:repeat(' + pag.colunas + ',' + md.lw + 'mm)">' + b.itens.join('') + '</div></section>';
     }).join('') + '<div class="folha-n">' + esc(dt.data) + '<span class="sep">·</span>' + (n + 1) + ' / ' + nFolhas + '</div></div>';
-  }).join('') : '<div class="empty">Nenhuma etiqueta selecionada.</div>';
+  }).join('') + cartazItens.map(htmlCartaz).join('') : (nCartaz ? cartazItens.map(htmlCartaz).join('') : '<div class="empty">Nenhuma etiqueta selecionada.</div>');
   ajustarNomes(sheet);
+  if(nCartaz){
+    ajustarCartazes(sheet);
+    if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ ajustarCartazes(sheet); });
+  }
   if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ ajustarNomes(sheet); });
   if(comBarras && window.JsBarcode){
     sheet.querySelectorAll('svg[data-code]').forEach(function(s){
@@ -754,7 +769,7 @@ function renderEtiquetas(){
       catch(e){ s.remove(); }
     });
   }
-  el('btnPrecPrint').disabled = !grupos.length;
+  el('btnPrecPrint').disabled = !grupos.length && !nCartaz;
 }
 
 // Na etiqueta de 48 mm, o nome que não cabe em 2 linhas diminui a letra aos poucos (até 5,4 pt),
@@ -772,7 +787,9 @@ function imprimir(){
   renderEtiquetas(); // confere a data na hora de imprimir (a tela pode ter ficado aberta de um dia para o outro)
   var md = medidas(), sheet = el('precSheet'), papel = PAPEIS[md.papel];
   var cartazes = sheet.classList.contains('cartazes');
-  var pagina = cartazes ? '@page{size:A4 landscape;margin:0}' : '@page{size:' + papel.css + ';margin:' + papel.margem + 'mm}';
+  var pagina = (cartazes ? '@page{size:A4 landscape;margin:0}' : '@page{size:' + papel.css + ';margin:' + papel.margem + 'mm}') +
+    // Cartaz de fralda junto com as etiquetas: só as folhas de cartaz saem em A4 deitado.
+    '\n@page cartaz{size:A4 landscape;margin:0}\n.cz-folha{page:cartaz}';
   var absoluto = location.href.split('#')[0].replace(/[^/]*$/, '') + LOGO_URL;
   var html = sheet.outerHTML.split('src="' + LOGO_URL + '"').join('src="' + (logoDados || absoluto) + '"');
   // Imprime pela própria tela: a folha vai para um quadro invisível, sem abrir outra guia.
@@ -905,7 +922,7 @@ el('precClass').addEventListener('change', function(){ S.classeEscolhida = true;
   el(id).addEventListener('change', function(){ renderResumo(); renderTabela(); });
 });
 el('precBusca').addEventListener('input', renderTabela);
-['precPapel', 'precSize', 'precBarcode', 'precQuais'].forEach(function(id){ el(id).addEventListener('change', renderEtiquetas); });
+['precPapel', 'precSize', 'precBarcode', 'precQuais', 'precFraldaCartaz'].forEach(function(id){ el(id).addEventListener('change', renderEtiquetas); });
 el('precData').addEventListener('change', function(){ S.dataManual = dataBr(el('precData').value); renderEtiquetas(); });
 el('precManualForm').addEventListener('submit', adicionarManual);
 el('pmCodigo').addEventListener('change', preencherPeloCodigo);

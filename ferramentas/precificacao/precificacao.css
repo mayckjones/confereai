@@ -139,7 +139,8 @@
 
 /* Cartazes de fralda: na tela aparecem reduzidos, um embaixo do outro (na impressão saem em tamanho real). */
 .tool-precificacao .prec-sheet.cartazes{ display:flex; flex-direction:column; align-items:center; gap:14px; }
-.tool-precificacao .prec-sheet.cartazes .cz-folha{ zoom:.5; box-shadow:0 0 0 2px var(--gray-200), 0 10px 24px rgba(13, 27, 48, .08); }
+.tool-precificacao .prec-sheet .cz-folha{ zoom:.5; margin:28px auto 0; box-shadow:0 0 0 2px var(--gray-200), 0 10px 24px rgba(13, 27, 48, .08); }
+.tool-precificacao .prec-sheet.cartazes .cz-folha{ margin:0; }
 
 /* Consultar produto pelo código de barras */
 .tool-precificacao .prec-topo{ display:flex; justify-content:flex-end; margin-bottom:6px; }
