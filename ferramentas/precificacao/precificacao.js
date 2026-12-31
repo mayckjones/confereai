@@ -58,7 +58,7 @@ function codigoBarras(ean){
 function nomeEtiqueta(desc){ return String(desc || '').replace(/^\*+/, '').replace(/\(\s*P\s*\)\s*$/, '').trim(); }
 
 // Fraldas (descrição começando com "FRA") e o absorvente geriátrico Bigfral ficam no alto da
-// prateleira e ganham cartaz A4 deitado.
+// prateleira e ganham cartaz (28,5 × 14 cm, um por folha A4).
 function ehFralda(desc){ var d = nomeEtiqueta(desc).toUpperCase(); return /^FRA\b/.test(d) || /\bBIGFRAL\b/.test(d); }
 // Nome por extenso para o cartaz: "FRA BIGFRAL MOVIMENT G/XG 16UN" → "FRALDA BIGFRAL MOVIMENT G/XG 16 UNIDADES".
 function nomeCartaz(desc){
@@ -700,7 +700,7 @@ function renderEtiquetas(){
   sheet.classList.toggle('cartazes', quais === 'fraldas');
   if(quais === 'fraldas'){ renderCartazes(linhas, sheet); return; }
   if(quais === 'manuais') linhas = [];
-  // Fraldas viram cartaz A4 deitado sozinhas (no papel A4); o resto sai como etiqueta normal.
+  // Fraldas viram cartaz sozinhas (no papel A4); o resto sai como etiqueta normal.
   var autoCartaz = !md.termica && el('precFraldaCartaz').checked, cartazItens = [];
   if(autoCartaz){
     linhas = linhas.filter(function(r){ if(ehFralda(r.descricao)){ cartazItens.push(r); return false; } return true; });
@@ -746,7 +746,7 @@ function renderEtiquetas(){
   el('precFolhas').hidden = !nFolhas && !nCartaz;
   el('precFolhas').textContent = [
     nFolhas ? nFolhas.toLocaleString('pt-BR') + (nFolhas > 1 ? ' folhas ' : ' folha ') + papel.nome : '',
-    nCartaz ? nCartaz.toLocaleString('pt-BR') + (nCartaz > 1 ? ' cartazes de fralda' : ' cartaz de fralda') + ' (A4 deitado)' : ''
+    nCartaz ? nCartaz.toLocaleString('pt-BR') + (nCartaz > 1 ? ' cartazes de fralda' : ' cartaz de fralda') + ' A4' : ''
   ].filter(Boolean).join(' + ');
   var dt = dataAtual(), outroDia = dt.data !== dataHoje();
   el('precData').value = dataIso(dt.data);
@@ -791,8 +791,11 @@ function imprimir(){
   var md = medidas(), sheet = el('precSheet'), papel = PAPEIS[md.papel];
   var cartazes = sheet.classList.contains('cartazes');
   var pagina = (cartazes ? '@page{size:A4 landscape;margin:0}' : '@page{size:' + papel.css + ';margin:' + papel.margem + 'mm}') +
-    // Cartaz de fralda junto com as etiquetas: só as folhas de cartaz saem em A4 deitado.
-    '\n@page cartaz{size:A4 landscape;margin:0}\n.cz-folha{page:cartaz}';
+    // Cartaz de fralda junto com as etiquetas: a folha continua em pé e a arte sai girada 90°. Misturar
+    // folha em pé e deitada na mesma impressão faz o navegador esticar o cartaz ao mandar para a impressora.
+    (cartazes ? '' : '\n@page cartaz{size:A4;margin:0}\n.cz-folha{page:cartaz;width:210mm;height:296mm;padding:0}' +
+      // A arte (285 mm) sobra para a esquerda da folha antes de girar: sobrando para a direita, o navegador encolhe tudo.
+      '\n.cz{position:absolute;left:-81mm;top:6mm;width:285mm;transform:translate(14.5mm,72.5mm) rotate(90deg)}');
   var pasta = location.href.split('#')[0].replace(/[^/]*$/, ''), absoluto = pasta + LOGO_URL;
   var html = sheet.outerHTML.split('src="' + LOGO_URL + '"').join('src="' + (logoDados || absoluto) + '"')
     .split('src="' + LOGO_CARTAZ_URL + '"').join('src="' + pasta + LOGO_CARTAZ_URL + '"');
