@@ -339,6 +339,7 @@ function consultarCodigo(lido, linhas, base){
 /* ======================== INTERFACE ======================== */
 
 var LOGO_URL = 'ferramentas/precificacao/logo_etiqueta.png';
+var LOGO_CARTAZ_URL = 'ferramentas/precificacao/logo_cartaz.png'; // mesma logo, em tamanho maior
 var FONTES_URL = 'https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@500;700&family=JetBrains+Mono:wght@400;600&family=Poppins:wght@600;800;900&display=swap';
 var JSBARCODE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js';
 
@@ -426,27 +427,28 @@ function dataBr(iso){ var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || ''); retur
 var CARTAZ_CSS = [
   '.cz-folha{width:297mm;height:210mm;padding:6mm;background:#fff;position:relative;overflow:hidden;break-after:page;font-family:Poppins,Arial,sans-serif;color:#141414;-webkit-print-color-adjust:exact;print-color-adjust:exact}',
   '.cz-folha:last-child{break-after:auto}',
-  '.cz{position:relative;width:100%;height:100%;border-radius:9mm;overflow:hidden;background:#FFD400}',
+  // Arte com 28,5 × 14 cm no alto da folha; o que sobra embaixo é cortado.
+  '.cz{position:relative;width:100%;height:140mm;border-radius:9mm;overflow:hidden;background:#FFD400}',
   '.cz-verm{position:absolute;inset:0;background:linear-gradient(160deg,#dc1a36,#a50c23);clip-path:polygon(0 0,50% 0,38% 100%,0 100%)}',
   '.cz-friso{position:absolute;inset:0;background:#fff;clip-path:polygon(50% 0,52% 0,40% 100%,38% 100%)}',
-  '.cz-esq{position:absolute;left:12mm;top:16mm;width:114mm;color:#fff}',
-  '.cz-logo{display:block;width:54mm;height:auto;filter:drop-shadow(0 0 .8mm #fff) drop-shadow(0 .7mm 1.1mm rgba(0,0,0,.3))}',
-  '.cz-kicker{font:800 16pt/1 Poppins,Arial,sans-serif;letter-spacing:.24em;text-transform:uppercase;color:#FFD400;margin:6mm 0 3.5mm}',
-  '.cz-nome{font:900 36pt/1.02 Poppins,Arial,sans-serif;text-transform:uppercase;max-height:90mm;overflow:hidden}',
-  '.cz-dir{position:absolute;left:139mm;top:34mm;right:6mm}',
-  '.cz.normal .cz-dir{top:52mm}',
-  '.cz-de{display:inline-block;background:#141414;color:#fff;font:600 26pt/1 Poppins,Arial,sans-serif;padding:3mm 6mm;border-radius:3mm}',
+  '.cz-esq{position:absolute;left:12mm;top:9mm;width:106mm;color:#fff}',
+  '.cz-topo{display:flex;align-items:center;gap:6mm}',
+  '.cz-logo{display:block;width:42mm;height:auto;filter:drop-shadow(0 0 .8mm #fff) drop-shadow(0 .7mm 1.1mm rgba(0,0,0,.3))}',
+  '.cz-kicker{font:800 17pt/1.2 Poppins,Arial,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#FFD400}',
+  '.cz-nome{font:900 36pt/1.02 Poppins,Arial,sans-serif;text-transform:uppercase;margin-top:6mm;max-height:69mm;overflow:hidden}',
+  '.cz-dir{position:absolute;left:143.5mm;right:3mm;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-start}',
+  '.cz-de{background:#141414;color:#fff;font:600 26pt/1 Poppins,Arial,sans-serif;padding:3mm 6mm;border-radius:3mm;margin-bottom:6mm}',
   '.cz-de s{text-decoration-thickness:3px}',
-  '.cz-por{font:900 25pt/1 Poppins,Arial,sans-serif;text-transform:uppercase;margin:5mm 0 2mm;letter-spacing:.04em}',
+  '.cz-por{font:900 27pt/1 Poppins,Arial,sans-serif;text-transform:uppercase;margin-bottom:5mm;letter-spacing:.04em}',
   '.cz-preco{display:flex;align-items:flex-start;font-family:Poppins,Arial,sans-serif;font-weight:900;line-height:.78;letter-spacing:-.03em}',
-  '.cz-preco .rs{font-size:46pt;margin:9mm 2mm 0 0}',
-  '.cz-preco .val{font-size:184pt}',
-  '.cz-preco .cents{font-size:72pt;margin:8mm 0 0 1.5mm}',
-  '.cz-preco.longo .val{font-size:140pt}',
-  '.cz-preco.longo .cents{font-size:56pt}',
-  '.cz-off{position:absolute;right:12mm;bottom:12mm;width:56mm;height:56mm;border-radius:50%;background:#C8102E;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font:900 40pt/.9 Poppins,Arial,sans-serif;transform:rotate(-9deg);box-shadow:0 0 0 1.8mm #FFD400,0 0 0 2.4mm #C8102E}',
-  '.cz-off small{font:800 12pt/1 Poppins,Arial,sans-serif;letter-spacing:.16em;margin-top:2mm}',
-  '.cz-rod{position:absolute;left:12mm;bottom:9mm;width:100mm;color:#fff;opacity:.9;font:600 11pt/1.25 Poppins,Arial,sans-serif}'
+  '.cz-preco .rs{font-size:44pt;margin:9mm 2mm 0 0}',
+  '.cz-preco .val{font-size:172pt}',
+  '.cz-preco .cents{font-size:67pt;margin:8mm 0 0 1.5mm}',
+  '.cz-preco.longo .val{font-size:118pt}',
+  '.cz-preco.longo .cents{font-size:48pt}',
+  '.cz-off{position:absolute;right:9mm;top:9mm;width:46mm;height:46mm;border-radius:50%;background:#C8102E;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font:900 35pt/.9 Poppins,Arial,sans-serif;transform:rotate(-9deg);box-shadow:0 0 0 1.8mm #FFD400,0 0 0 2.4mm #C8102E}',
+  '.cz-off small{font:800 10pt/1 Poppins,Arial,sans-serif;letter-spacing:.12em;margin-top:2mm}',
+  '.cz-rod{position:absolute;left:12mm;bottom:6mm;width:92mm;color:#fff;opacity:.9;font:600 10.5pt/1.25 Poppins,Arial,sans-serif}'
 ].join('\n');
 
 /* ---------- Recursos externos (fonte da etiqueta e código de barras) ---------- */
@@ -648,7 +650,7 @@ function htmlCartaz(r){
   var partes = r.por.toFixed(2).split('.'), reais = Number(partes[0]).toLocaleString('pt-BR');
   var off = promo ? Math.round((1 - r.por / r.de) * 100) : 0;
   return '<div class="cz-folha"><div class="cz ' + (promo ? 'promo' : 'normal') + '"><div class="cz-verm"></div><div class="cz-friso"></div>' +
-    '<div class="cz-esq"><img class="cz-logo" src="' + LOGO_URL + '" alt="Rede Lucena"><div class="cz-kicker">' + (promo ? 'Oferta especial' : 'Confira') + '</div>' +
+    '<div class="cz-esq"><div class="cz-topo"><img class="cz-logo" src="' + LOGO_CARTAZ_URL + '" alt="Rede Lucena"><div class="cz-kicker">' + (promo ? 'Oferta<br>especial' : 'Confira') + '</div></div>' +
       '<div class="cz-nome">' + esc(nomeCartaz(r.descricao)) + '</div></div>' +
     '<div class="cz-dir">' + (promo ? '<div class="cz-de">De <s>R$ ' + brl(r.de) + '</s></div>' : '') + '<div class="cz-por">Por apenas</div>' +
       '<div class="cz-preco' + (reais.length > 2 ? ' longo' : '') + '"><span class="rs">R$</span><span class="val">' + reais + '</span><span class="cents">,' + partes[1] + '</span></div></div>' +
@@ -679,7 +681,8 @@ function renderCartazes(linhas, sheet){
 function ajustarCartazes(sheet){
   sheet.querySelectorAll('.cz-nome').forEach(function(n){
     n.style.fontSize = '';
-    var t = 36, limite = parseFloat(getComputedStyle(n).maxHeight) || 0;
+    // Na tela o cartaz aparece reduzido (zoom); a altura-limite acompanha essa redução.
+    var css = getComputedStyle(n), t = 36, limite = (parseFloat(css.maxHeight) || 0) * (n.offsetWidth / parseFloat(css.width) || 0);
     if(!limite) return; // fora da tela (seção escondida): ajusta de novo quando as fontes carregarem
     while(n.scrollHeight > limite + 1 && t > 22){ t -= 1; n.style.fontSize = t + 'pt'; }
   });
@@ -790,8 +793,9 @@ function imprimir(){
   var pagina = (cartazes ? '@page{size:A4 landscape;margin:0}' : '@page{size:' + papel.css + ';margin:' + papel.margem + 'mm}') +
     // Cartaz de fralda junto com as etiquetas: só as folhas de cartaz saem em A4 deitado.
     '\n@page cartaz{size:A4 landscape;margin:0}\n.cz-folha{page:cartaz}';
-  var absoluto = location.href.split('#')[0].replace(/[^/]*$/, '') + LOGO_URL;
-  var html = sheet.outerHTML.split('src="' + LOGO_URL + '"').join('src="' + (logoDados || absoluto) + '"');
+  var pasta = location.href.split('#')[0].replace(/[^/]*$/, ''), absoluto = pasta + LOGO_URL;
+  var html = sheet.outerHTML.split('src="' + LOGO_URL + '"').join('src="' + (logoDados || absoluto) + '"')
+    .split('src="' + LOGO_CARTAZ_URL + '"').join('src="' + pasta + LOGO_CARTAZ_URL + '"');
   // Imprime pela própria tela: a folha vai para um quadro invisível, sem abrir outra guia.
   var antigo = document.getElementById('precPrintFrame');
   if(antigo) antigo.remove();
