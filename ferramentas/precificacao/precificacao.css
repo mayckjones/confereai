@@ -108,7 +108,9 @@
 .tool-precificacao .prec-manual .pm-preco{ grid-column:span 2; }
 .tool-precificacao .prec-manual .pm-loja{ grid-column:span 3; }
 .tool-precificacao .prec-manual .pm-qtd{ grid-column:span 1; }
-.tool-precificacao .prec-manual .pm-actions{ grid-column:span 4; display:flex; justify-content:flex-end; }
+.tool-precificacao .prec-manual .pm-form{ grid-column:span 2; }
+.tool-precificacao .prec-manual .pm-formato{ width:auto; }
+.tool-precificacao .prec-manual .pm-actions{ grid-column:span 2; display:flex; justify-content:flex-end; }
 .tool-precificacao .prec-manual .pm-hint{ grid-column:1 / -1; margin:0; font-size:12px; line-height:1.5; color:var(--gray-500); }
 .tool-precificacao .pm-list{ grid-column:1 / -1; display:flex; flex-direction:column; gap:6px; border-top:1px solid var(--gray-100); padding-top:10px; }
 .tool-precificacao .pm-list-head{ display:flex; justify-content:space-between; align-items:center; }
@@ -120,8 +122,14 @@
 .tool-precificacao .pm-item .x{ border:0; background:none; color:var(--gray-400); font-size:18px; line-height:1; cursor:pointer; border-radius:6px; width:26px; height:26px; }
 .tool-precificacao .pm-item .x:hover{ background:var(--red-bg); color:var(--red); }
 @media (max-width: 760px){
-  .tool-precificacao .prec-manual > label,
-  .tool-precificacao .prec-manual .pm-actions{ grid-column:1 / -1; }
+  .tool-precificacao form.prec-manual > label.pm-desc,
+  .tool-precificacao form.prec-manual > label.pm-ean,
+  .tool-precificacao form.prec-manual > label.pm-loja,
+  .tool-precificacao form.prec-manual > label.pm-cod,
+  .tool-precificacao form.prec-manual .pm-actions{ grid-column:1 / -1; }
+  .tool-precificacao form.prec-manual > label.pm-preco,
+  .tool-precificacao form.prec-manual > label.pm-qtd,
+  .tool-precificacao form.prec-manual > label.pm-form{ grid-column:span 6; }
 }
 
 /* ---------- PASSO 3: ETIQUETAS ---------- */

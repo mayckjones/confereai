@@ -60,6 +60,12 @@ function nomeEtiqueta(desc){ return String(desc || '').replace(/^\*+/, '').repla
 // Fraldas (descrição começando com "FRA") e o absorvente geriátrico Bigfral ficam no alto da
 // prateleira e ganham cartaz (28,5 × 14 cm, um por folha A4).
 function ehFralda(desc){ var d = nomeEtiqueta(desc).toUpperCase(); return /^FRA\b/.test(d) || /\bBIGFRAL\b/.test(d); }
+// Sai em cartaz? Na etiqueta manual dá para escolher o formato; no "auto" e na lista, só as fraldas.
+function vaiEmCartaz(r, fraldasEmCartaz){
+  if(r.formato === 'cartaz') return true;
+  if(r.formato === 'etiqueta') return false;
+  return !!fraldasEmCartaz && ehFralda(r.descricao);
+}
 // Nome por extenso para o cartaz: "FRA BIGFRAL MOVIMENT G/XG 16UN" → "FRALDA BIGFRAL MOVIMENT G/XG 16 UNIDADES".
 function nomeCartaz(desc){
   return nomeEtiqueta(desc).toUpperCase().replace(/\s+/g, ' ')
@@ -263,7 +269,8 @@ function criarEtiquetaManual(d){
   return { etiqueta: {
     manual: true, loja: Number(d.loja) || null, codigo: String(d.codigo || '').trim(), ean: String(d.ean || '').replace(/\D/g, ''),
     descricao: desc.toUpperCase(), classificacao: '', estoque: qtd, quantidade: qtd,
-    de: de, por: por, tipo: de != null ? 'down' : 'eq'
+    de: de, por: por, tipo: de != null ? 'down' : 'eq',
+    formato: d.formato === 'cartaz' || d.formato === 'etiqueta' ? d.formato : 'auto'
   } };
 }
 
@@ -662,7 +669,7 @@ function htmlCartaz(r){
 // Cartazes de fralda: um por produto da lista (com os filtros da tela) e das etiquetas manuais.
 function renderCartazes(linhas, sheet){
   var itens = [];
-  S.manuais.forEach(function(r){ if(ehFralda(r.descricao)) for(var q = 0; q < r.quantidade; q++) itens.push(r); });
+  S.manuais.forEach(function(r){ if(vaiEmCartaz(r, true)) for(var q = 0; q < r.quantidade; q++) itens.push(r); });
   linhas.slice().sort(function(a, b){ return a.loja - b.loja || a.descricao.localeCompare(b.descricao); })
     .forEach(function(r){ if(ehFralda(r.descricao)) itens.push(r); });
   el('precLblCount').textContent = itens.length.toLocaleString('pt-BR');
@@ -671,7 +678,7 @@ function renderCartazes(linhas, sheet){
   el('precFolhas').hidden = !itens.length;
   el('precFolhas').textContent = itens.length.toLocaleString('pt-BR') + (itens.length > 1 ? ' folhas' : ' folha') + ' A4 deitada' + (itens.length > 1 ? 's' : '');
   sheet.innerHTML = itens.length ? itens.map(htmlCartaz).join('')
-    : '<div class="empty">Nenhuma fralda na lista. Confira os filtros (Mostrar, Classificação e loja) ou faça uma etiqueta manual.</div>';
+    : '<div class="empty">Nenhum cartaz para imprimir. Confira os filtros (Mostrar, Classificação e loja) ou faça uma etiqueta manual com o formato Cartaz A4.</div>';
   ajustarCartazes(sheet);
   if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ ajustarCartazes(sheet); });
   el('btnPrecPrint').disabled = !itens.length;
@@ -709,7 +716,7 @@ function renderEtiquetas(){
   if(quais !== 'lista'){
     var manuais = S.manuais.slice().sort(function(a, b){ return (a.loja || 0) - (b.loja || 0); });
     manuais.forEach(function(r, i){
-      if(autoCartaz && ehFralda(r.descricao)){ for(var k = 0; k < r.quantidade; k++) cartazItens.unshift(r); return; }
+      if(!md.termica && vaiEmCartaz(r, autoCartaz)){ for(var k = 0; k < r.quantidade; k++) cartazItens.unshift(r); return; }
       var titulo = 'ETIQUETAS MANUAIS · ' + (r.loja ? nomeLoja(r.loja) : 'SEM LOJA');
       var g = grupos[grupos.length - 1];
       if(!g || g.titulo !== titulo){ g = { titulo: titulo, html: [] }; grupos.push(g); }
@@ -746,7 +753,7 @@ function renderEtiquetas(){
   el('precFolhas').hidden = !nFolhas && !nCartaz;
   el('precFolhas').textContent = [
     nFolhas ? nFolhas.toLocaleString('pt-BR') + (nFolhas > 1 ? ' folhas ' : ' folha ') + papel.nome : '',
-    nCartaz ? nCartaz.toLocaleString('pt-BR') + (nCartaz > 1 ? ' cartazes de fralda' : ' cartaz de fralda') + ' A4' : ''
+    nCartaz ? nCartaz.toLocaleString('pt-BR') + (nCartaz > 1 ? ' cartazes' : ' cartaz') + ' A4' : ''
   ].filter(Boolean).join(' + ');
   var dt = dataAtual(), outroDia = dt.data !== dataHoje();
   el('precData').value = dataIso(dt.data);
@@ -885,14 +892,21 @@ function preencherPeloCodigo(){
 function renderManuais(){
   var box = el('pmList');
   box.hidden = !S.manuais.length;
-  box.innerHTML = S.manuais.length ? '<div class="pm-list-head"><b>' + S.manuais.length + ' etiqueta' + (S.manuais.length > 1 ? 's' : '') + ' manual' + (S.manuais.length > 1 ? 'is' : '') + '</b>' +
+  box.innerHTML = S.manuais.length ? '<div class="pm-list-head"><b>' + S.manuais.length + ' etiqueta' + (S.manuais.length > 1 ? 's' : '') + (S.manuais.length > 1 ? ' manuais' : ' manual') + '</b>' +
     '<button type="button" class="pm-clear" id="pmLimpar">Limpar todas</button></div>' +
     S.manuais.map(function(r, i){
       return '<div class="pm-item"><span class="pm-item-nome">' + esc(r.descricao) + '</span><span>' + (r.de != null ? '<s>R$ ' + brl(r.de) + '</s> ' : '') + '<b>R$ ' + brl(r.por) + '</b></span>' +
-        '<span class="muted">' + esc(r.loja ? nomeLoja(r.loja) : '') + ' · ' + r.quantidade + 'x</span><button type="button" class="x" data-pm="' + i + '" aria-label="Remover">×</button></div>';
+        '<span class="muted">' + esc(r.loja ? nomeLoja(r.loja) : '') + ' · ' + r.quantidade + 'x</span>' +
+        '<select class="pm-formato" data-pmf="' + i + '" aria-label="Formato de ' + esc(r.descricao) + '">' +
+          (vaiEmCartaz(r, el('precFraldaCartaz').checked) ? '<option value="etiqueta">Etiqueta</option><option value="cartaz" selected>Cartaz A4</option>'
+            : '<option value="etiqueta" selected>Etiqueta</option><option value="cartaz">Cartaz A4</option>') +
+        '</select><button type="button" class="x" data-pm="' + i + '" aria-label="Remover">×</button></div>';
     }).join('') : '';
   box.querySelectorAll('button[data-pm]').forEach(function(b){
     b.onclick = function(){ S.manuais.splice(Number(b.dataset.pm), 1); renderManuais(); renderEtiquetas(); };
+  });
+  box.querySelectorAll('select[data-pmf]').forEach(function(sel){
+    sel.onchange = function(){ S.manuais[Number(sel.dataset.pmf)].formato = sel.value; renderEtiquetas(); };
   });
   var limpar = el('pmLimpar');
   if(limpar) limpar.onclick = function(){ S.manuais = []; renderManuais(); renderEtiquetas(); };
@@ -902,13 +916,15 @@ function adicionarManual(e){
   e.preventDefault();
   var r = criarEtiquetaManual({
     codigo: el('pmCodigo').value, descricao: el('pmDesc').value, ean: el('pmEan').value,
-    por: el('pmPor').value, de: el('pmDe').value, loja: el('pmLoja').value, quantidade: el('pmQtd').value
+    por: el('pmPor').value, de: el('pmDe').value, loja: el('pmLoja').value, quantidade: el('pmQtd').value,
+    formato: el('pmFormato').value
   });
   if(r.erro){ avisar(r.erro, true); el('pmHint').textContent = r.erro; return; }
   S.manuais.push(r.etiqueta);
   ['pmCodigo', 'pmDesc', 'pmEan', 'pmPor', 'pmDe'].forEach(function(id){ el(id).value = ''; });
-  el('pmQtd').value = 1;
-  el('pmHint').textContent = 'Etiqueta adicionada. Ela aparece no início da folha de etiquetas.';
+  el('pmQtd').value = 1; el('pmFormato').value = 'auto';
+  el('pmHint').textContent = vaiEmCartaz(r.etiqueta, el('precFraldaCartaz').checked)
+    ? 'Cartaz adicionado. Ele aparece depois das folhas de etiquetas.' : 'Etiqueta adicionada. Ela aparece no início da folha de etiquetas.';
   el('pmCodigo').focus();
   renderManuais(); renderEtiquetas();
 }
@@ -930,6 +946,7 @@ el('precClass').addEventListener('change', function(){ S.classeEscolhida = true;
 });
 el('precBusca').addEventListener('input', renderTabela);
 ['precPapel', 'precSize', 'precBarcode', 'precQuais', 'precFraldaCartaz'].forEach(function(id){ el(id).addEventListener('change', renderEtiquetas); });
+el('precFraldaCartaz').addEventListener('change', renderManuais);
 el('precData').addEventListener('change', function(){ S.dataManual = dataBr(el('precData').value); renderEtiquetas(); });
 el('precManualForm').addEventListener('submit', adicionarManual);
 el('pmCodigo').addEventListener('change', preencherPeloCodigo);

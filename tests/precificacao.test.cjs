@@ -10,7 +10,7 @@ function loadEngine(){
   const context = vm.createContext({ window: {}, console });
   const source = fs.readFileSync(path.join(root, 'ferramentas/precificacao/precificacao.js'), 'utf8');
   const engine = source.slice(0, source.indexOf('/* ======================== INTERFACE'));
-  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, ehFralda, nomeCartaz, normEan, consultarCodigo, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
+  vm.runInContext(engine + '\nreturn { LOJA_NOMES, BASE_COLUNAS, chave, brNum, dataHoje, dataIso, eanValido, codigoBarras, nomeEtiqueta, vaiEmCartaz, ehFralda, nomeCartaz, normEan, consultarCodigo, lerBaseCsv, paraMapa, lojasDaBase, baseParaCsv, lerPlanilhaMatriz, lojaPeloNome, detectarLoja, conciliar, atualizarBase, filtrar, contar, criarEtiquetaManual, paginar, PAPEIS, acharDatas, dataNaPlanilha, dataDoArquivo, dataDasEtiquetas }; };', context);
   return context.window.__tool_init_precificacao();
 }
 module.exports = { loadEngine };
@@ -243,6 +243,18 @@ test('consulta: acha o produto pelo EAN (com ou sem zero) ou pelo código, hoje 
   assert.equal(e.consultarCodigo('7891000000001', [], base).descricao, 'OUTRO', 'só com a base carregada');
   assert.equal(e.consultarCodigo('7899999999999', linhas, base), null);
   assert.equal(e.consultarCodigo('', linhas, base), null);
+});
+
+test('cartaz: a etiqueta manual pode escolher o formato; no automático só a fralda vira cartaz', () => {
+  const nova = (descricao, formato) => e.criarEtiquetaManual({ descricao, por: '24,99', loja: 3, formato }).etiqueta;
+  assert.equal(e.vaiEmCartaz(nova('ABS GERIAMAX 20UN', 'cartaz'), true), true, 'qualquer produto pode virar cartaz');
+  assert.equal(e.vaiEmCartaz(nova('ABS GERIAMAX 20UN', 'cartaz'), false), true, 'vale mesmo com "Fraldas em cartaz" desligado');
+  assert.equal(e.vaiEmCartaz(nova('ABS GERIAMAX 20UN'), true), false);
+  assert.equal(e.vaiEmCartaz(nova('FRA LIFREE P/M 24UN'), true), true);
+  assert.equal(e.vaiEmCartaz(nova('FRA LIFREE P/M 24UN'), false), false);
+  assert.equal(e.vaiEmCartaz(nova('FRA LIFREE P/M 24UN', 'etiqueta'), true), false);
+  assert.equal(nova('X', 'outra coisa').formato, 'auto');
+  assert.equal(e.vaiEmCartaz({ descricao: 'FRA LIFREE P/M 24UN' }, true), true, 'produto da lista');
 });
 
 test('data: reconhece datas em vários formatos e ignora datas impossíveis', () => {
